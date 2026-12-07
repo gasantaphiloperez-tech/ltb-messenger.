@@ -1,0 +1,149 @@
+{
+  "entities": {
+    "PrivateUserProfile": {
+      "title": "PrivateUserProfile",
+      "description": "Private user profile and preferences including PII isolated to the owner.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID" },
+        "displayName": { "type": "string", "description": "User display name" },
+        "email": { "type": "string", "description": "User email address (PII)" },
+        "photoUrl": { "type": "string", "description": "Profile avatar URL or encoded URI" },
+        "bio": { "type": "string", "description": "Short student or personal bio" },
+        "preferredLanguage": {
+          "type": "string",
+          "enum": ["fr", "sg", "pt", "en", "es"],
+          "description": "Selected UI and AI language code"
+        },
+        "themeMode": {
+          "type": "string",
+          "enum": ["system", "light", "dark"],
+          "description": "Preferred color theme"
+        },
+        "notificationsEnabled": { "type": "boolean", "description": "In-app and notification preference" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
+      },
+      "required": ["userId", "displayName", "preferredLanguage", "themeMode", "notificationsEnabled", "createdAt", "updatedAt"]
+    },
+    "PublicUserProfile": {
+      "title": "PublicUserProfile",
+      "description": "Discoverable public directory profile without PII for starting conversations.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID" },
+        "displayName": { "type": "string", "description": "Public display name" },
+        "searchName": { "type": "string", "description": "Lowercased display name for search" },
+        "photoUrl": { "type": "string", "description": "Avatar URL" },
+        "bio": { "type": "string", "description": "Public status or study focus" },
+        "roleLabel": { "type": "string", "description": "Student, teacher, or member badge" },
+        "discoverable": { "type": "boolean", "description": "Whether user appears in chat directory" },
+        "online": { "type": "boolean", "description": "Online presence flag" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "searchName", "discoverable", "online", "createdAt", "updatedAt"]
+    },
+    "ChatConversation": {
+      "title": "ChatConversation",
+      "description": "Individual or group conversation thread.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "description": "Group name or conversation label" },
+        "group": { "type": "boolean", "description": "True if group conversation" },
+        "createdBy": { "type": "string", "description": "Creator UID" },
+        "memberUids": { "type": "array", "description": "Bounded list of member UIDs (max 50)" },
+        "memberNames": { "type": "object", "description": "Map of UID to display name" },
+        "lastMessageText": { "type": "string", "description": "Preview of most recent message" },
+        "lastMessageSenderId": { "type": "string", "description": "Sender UID of last message" },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "group", "createdBy", "memberUids", "memberNames", "lastMessageText", "lastMessageSenderId", "lastMessageAt", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Message inside a conversation supporting text, voice notes, images, videos, and documents.",
+      "type": "object",
+      "properties": {
+        "chatId": { "type": "string" },
+        "senderId": { "type": "string" },
+        "senderName": { "type": "string" },
+        "text": { "type": "string" },
+        "messageType": {
+          "type": "string",
+          "enum": ["text", "voice", "image", "video", "document"]
+        },
+        "attachmentName": { "type": "string" },
+        "attachmentMime": { "type": "string" },
+        "attachmentData": { "type": "string" },
+        "durationMs": { "type": "integer" },
+        "memberUids": { "type": "array" },
+        "deliveredTo": { "type": "array" },
+        "readBy": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["chatId", "senderId", "senderName", "text", "messageType", "memberUids", "deliveredTo", "readBy", "createdAt", "updatedAt"]
+    },
+    "AiSession": {
+      "title": "AiSession",
+      "description": "LTB AI assistant conversation session owned by a user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "lastSnippet": { "type": "string" },
+        "messageCount": { "type": "integer" },
+        "pinned": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "lastSnippet", "messageCount", "pinned", "createdAt", "updatedAt"]
+    },
+    "AiMessage": {
+      "title": "AiMessage",
+      "description": "Individual prompt or response in LTB AI, indexed in flat user subcollection for cross-session keyword search.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "sessionTitle": { "type": "string" },
+        "role": { "type": "string", "enum": ["user", "model"] },
+        "text": { "type": "string" },
+        "attachmentName": { "type": "string" },
+        "attachmentType": { "type": "string", "enum": ["none", "image", "pdf", "document", "math"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "sessionId", "sessionTitle", "role", "text", "attachmentType", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/PrivateUserProfile" },
+      "description": "Private user settings and PII isolated strictly to the owner."
+    },
+    "/public_profiles/{userId}": {
+      "schema": { "$ref": "#/entities/PublicUserProfile" },
+      "description": "Discoverable public directory for starting 1-on-1 and group chats."
+    },
+    "/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatConversation" },
+      "description": "1-on-1 and group chat rooms."
+    },
+    "/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Real-time messages inside a conversation with denormalized memberUids."
+    },
+    "/users/{userId}/ai_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/AiSession" },
+      "description": "LTB AI conversation sessions scoped to the user."
+    },
+    "/users/{userId}/ai_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/AiMessage" },
+      "description": "LTB AI messages across all sessions enabling fast advanced keyword search."
+    }
+  }
+}

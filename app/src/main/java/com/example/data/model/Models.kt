@@ -1,0 +1,135 @@
+package com.example.data.model
+
+import androidx.annotation.Keep
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
+
+sealed interface UiState<out T> {
+    data object Loading : UiState<Nothing>
+    data class Success<T>(val data: T) : UiState<T>
+    data class Error(val message: String) : UiState<Nothing>
+}
+
+sealed interface AiStreamState {
+    data object Idle : AiStreamState
+    data object Loading : AiStreamState
+    data class Streaming(val text: String) : AiStreamState
+    data class Success(val text: String) : AiStreamState
+    data class Error(val message: String) : AiStreamState
+}
+
+@Keep
+@IgnoreExtraProperties
+data class PrivateUserProfile(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    val email: String? = null,
+    val photoUrl: String? = null,
+    val bio: String = "",
+    val preferredLanguage: String = "fr",
+    val themeMode: String = "system",
+    val notificationsEnabled: Boolean = true,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class PublicUserProfile(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    val searchName: String = "",
+    val photoUrl: String? = null,
+    val bio: String = "",
+    val roleLabel: String = "",
+    val discoverable: Boolean = true,
+    val online: Boolean = true,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ChatConversation(
+    @DocumentId val id: String = "",
+    val title: String = "",
+    val group: Boolean = false,
+    val createdBy: String = "",
+    val memberUids: List<String> = emptyList(),
+    val memberNames: Map<String, String> = emptyMap(),
+    val lastMessageText: String = "",
+    val lastMessageSenderId: String = "",
+    @ServerTimestamp val lastMessageAt: Timestamp? = null,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ChatMessage(
+    @DocumentId val id: String = "",
+    val chatId: String = "",
+    val senderId: String = "",
+    val senderName: String = "",
+    val text: String = "",
+    val messageType: String = "text",
+    val attachmentName: String? = null,
+    val attachmentMime: String? = null,
+    val attachmentData: String? = null,
+    val durationMs: Long? = null,
+    val memberUids: List<String> = emptyList(),
+    val deliveredTo: List<String> = emptyList(),
+    val readBy: List<String> = emptyList(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AiSession(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val title: String = "",
+    val lastSnippet: String = "",
+    val messageCount: Long = 0L,
+    val pinned: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AiMessage(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val sessionId: String = "",
+    val sessionTitle: String = "",
+    val role: String = "user",
+    val text: String = "",
+    val attachmentName: String? = null,
+    val attachmentType: String = "none",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+enum class AiSearchRoleFilter { ALL, USER, MODEL }
+enum class AiSearchTypeFilter { ALL, IMAGE, DOCS, MATH }
+enum class AiSearchDateFilter { ALL, TODAY, LAST_7_DAYS, LAST_30_DAYS }
+
+data class AiSearchQuery(
+    val keywords: String = "",
+    val roleFilter: AiSearchRoleFilter = AiSearchRoleFilter.ALL,
+    val typeFilter: AiSearchTypeFilter = AiSearchTypeFilter.ALL,
+    val dateFilter: AiSearchDateFilter = AiSearchDateFilter.ALL
+)
+
+data class AiSearchResult(
+    val message: AiMessage,
+    val sessionTitle: String,
+    val snippet: String,
+    val score: Int
+)

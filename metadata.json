@@ -1,0 +1,6 @@
+{
+  "name": "LTB Messenger",
+  "description": "Messagerie temps réel et assistant intelligent LTB AI avec recherche avancée, outils bureautiques et support multilingue (Français, Sango, Portugais, Anglais, Espagnol).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

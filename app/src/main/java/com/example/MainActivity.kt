@@ -1,0 +1,478 @@
+package com.example
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.outlined.Chat
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.core.LocalAppLanguage
+import com.example.core.LocalAppStrings
+import com.example.core.PreferencesManager
+import com.example.core.UserAppPreferences
+import com.example.core.configureAppCheck
+import com.example.core.stringsFor
+import com.example.data.auth.UserProfileBootstrapRepository
+import com.example.data.auth.authStateFlow
+import com.example.data.model.UiState
+import com.example.data.repository.AiRepository
+import com.example.data.repository.MessagingRepository
+import com.example.ui.screens.ApkBuilderToolScreen
+import com.example.ui.screens.AppToolRoute
+import com.example.ui.screens.AuthScreen
+import com.example.ui.screens.CalculatorToolScreen
+import com.example.ui.screens.ChatRoomScreen
+import com.example.ui.screens.ChatsListScreen
+import com.example.ui.screens.DocumentReaderToolScreen
+import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.LtbAiScreen
+import com.example.ui.screens.PdfGeneratorToolScreen
+import com.example.ui.screens.ProfileScreen
+import com.example.ui.screens.SetupGuideScreen
+import com.example.ui.screens.WordGeneratorToolScreen
+import com.example.ui.theme.LtbMessengerTheme
+import com.example.viewmodel.AiAssistantViewModel
+import com.example.viewmodel.ChatsViewModel
+import com.example.viewmodel.MainAppViewModel
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.launch
+
+private object LtbRoutes {
+    const val HOME = "home"
+    const val CHATS = "chats"
+    const val CHAT_ROOM = "chat_room"
+    const val LTB_AI = "ltb_ai"
+    const val PROFILE = "profile"
+    const val SETUP_GUIDE = "setup_guide"
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // STEP 1: Configure Firebase App Check with launch intent BEFORE UI/ViewModels
+        configureAppCheck(this, intent)
+
+        enableEdgeToEdge()
+
+        setContent {
+            LtbMessengerRoot()
+        }
+    }
+}
+
+@Composable
+fun LtbMessengerRoot() {
+    val context = LocalContext.current
+    val preferencesManager = remember(context) { PreferencesManager(context.applicationContext) }
+    val preferences by preferencesManager.preferencesFlow
+        .collectAsStateWithLifecycle(initialValue = UserAppPreferences())
+    val scope = rememberCoroutineScope()
+
+    val appStrings = remember(preferences.language) { stringsFor(preferences.language) }
+
+    CompositionLocalProvider(
+        LocalAppStrings provides appStrings,
+        LocalAppLanguage provides preferences.language
+    ) {
+        LtbMessengerTheme(themeMode = preferences.themeMode) {
+            Surface(modifier = Modifier.fillMaxSize()) {
+                AppNavigation(
+                    preferencesManager = preferencesManager,
+                    preferences = preferences,
+                    onPreAuthLanguageChange = { lang ->
+                        scope.launch { preferencesManager.setLanguage(lang) }
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppNavigation(
+    preferencesManager: PreferencesManager,
+    preferences: UserAppPreferences,
+    onPreAuthLanguageChange: (com.example.core.AppLanguage) -> Unit
+) {
+    val auth = remember { FirebaseAuth.getInstance() }
+    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+
+    val user = currentUser
+    if (user == null) {
+        AuthScreen(
+            onLanguageSelected = onPreAuthLanguageChange,
+            onAuthSuccess = {}
+        )
+    } else {
+        val uid = user.uid
+        key(uid) {
+            AuthenticatedAppShell(
+                currentUserId = uid,
+                preferencesManager = preferencesManager,
+                preferences = preferences
+            )
+        }
+    }
+}
+
+@Composable
+private fun AuthenticatedAppShell(
+    currentUserId: String,
+    preferencesManager: PreferencesManager,
+    preferences: UserAppPreferences
+) {
+    val strings = LocalAppStrings.current
+    val navController = rememberNavController()
+    var openAiWithSearch by remember { mutableStateOf(false) }
+
+    val mainViewModel: MainAppViewModel = viewModel(
+        key = "main_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY])
+                val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                MainAppViewModel(
+                    preferencesManager = PreferencesManager(app),
+                    messagingRepository = MessagingRepository(db),
+                    bootstrapRepository = UserProfileBootstrapRepository(db),
+                    currentUserId = currentUserId
+                )
+            }
+        }
+    )
+
+    val chatsViewModel: ChatsViewModel = viewModel(
+        key = "chats_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY])
+                val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                ChatsViewModel(
+                    repository = MessagingRepository(db),
+                    currentUserId = currentUserId
+                )
+            }
+        }
+    )
+
+    val aiViewModel: AiAssistantViewModel = viewModel(
+        key = "ai_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY])
+                val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                AiAssistantViewModel(
+                    repository = AiRepository(db),
+                    currentUserId = currentUserId
+                )
+            }
+        }
+    )
+
+    val privateProfileState by mainViewModel.privateProfile.collectAsStateWithLifecycle()
+    val privateProfile = (privateProfileState as? UiState.Success)?.data
+    val publicProfile by mainViewModel.publicProfile.collectAsStateWithLifecycle()
+
+    val chatsState by chatsViewModel.chatsState.collectAsStateWithLifecycle()
+    val chatSearch by chatsViewModel.searchQuery.collectAsStateWithLifecycle()
+    val discoverableUsers by chatsViewModel.discoverableUsers.collectAsStateWithLifecycle()
+    val activeChat by chatsViewModel.activeChat.collectAsStateWithLifecycle()
+    val activeMessages by chatsViewModel.activeMessages.collectAsStateWithLifecycle()
+
+    val aiSessionsState by aiViewModel.sessionsState.collectAsStateWithLifecycle()
+    val aiCurrentSession by aiViewModel.currentSession.collectAsStateWithLifecycle()
+    val aiMessages by aiViewModel.currentSessionMessages.collectAsStateWithLifecycle()
+    val aiStreamState by aiViewModel.streamState.collectAsStateWithLifecycle()
+    val aiHighlightId by aiViewModel.highlightedMessageId.collectAsStateWithLifecycle()
+    val aiSearchQuery by aiViewModel.searchQuery.collectAsStateWithLifecycle()
+    val aiSearchResults by aiViewModel.searchResults.collectAsStateWithLifecycle()
+    val aiToolOutputState by aiViewModel.toolOutputState.collectAsStateWithLifecycle()
+
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route
+
+    val topLevelTabs = listOf(
+        LtbRoutes.HOME to strings.navHome,
+        LtbRoutes.CHATS to strings.navChats,
+        LtbRoutes.LTB_AI to strings.navAi,
+        LtbRoutes.PROFILE to strings.navProfile
+    )
+    val showMainNav = currentRoute in topLevelTabs.map { it.first }
+
+    val navigateToTab: (String) -> Unit = { route ->
+        if (route != LtbRoutes.LTB_AI) openAiWithSearch = false
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useRail = maxWidth >= 600.dp
+
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (useRail && showMainNav) {
+                NavigationRail {
+                    topLevelTabs.forEach { (route, label) ->
+                        val selected = currentRoute == route
+                        val icon = when (route) {
+                            LtbRoutes.HOME -> if (selected) Icons.Filled.Home else Icons.Outlined.Home
+                            LtbRoutes.CHATS -> if (selected) Icons.AutoMirrored.Filled.Chat else Icons.AutoMirrored.Outlined.Chat
+                            LtbRoutes.LTB_AI -> if (selected) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome
+                            else -> if (selected) Icons.Filled.Person else Icons.Outlined.Person
+                        }
+                        NavigationRailItem(
+                            selected = selected,
+                            onClick = { navigateToTab(route) },
+                            icon = { Icon(icon, contentDescription = label) },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("nav_rail_$route")
+                        )
+                    }
+                }
+            }
+
+            Scaffold(
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                bottomBar = {
+                    if (!useRail && showMainNav) {
+                        NavigationBar {
+                            topLevelTabs.forEach { (route, label) ->
+                                val selected = currentRoute == route
+                                val icon = when (route) {
+                                    LtbRoutes.HOME -> if (selected) Icons.Filled.Home else Icons.Outlined.Home
+                                    LtbRoutes.CHATS -> if (selected) Icons.AutoMirrored.Filled.Chat else Icons.AutoMirrored.Outlined.Chat
+                                    LtbRoutes.LTB_AI -> if (selected) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome
+                                    else -> if (selected) Icons.Filled.Person else Icons.Outlined.Person
+                                }
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { navigateToTab(route) },
+                                    icon = { Icon(icon, contentDescription = label) },
+                                    label = { Text(label) },
+                                    modifier = Modifier.testTag("nav_bar_$route")
+                                )
+                            }
+                        }
+                    }
+                }
+            ) { innerPadding ->
+                NavHost(
+                    navController = navController,
+                    startDestination = LtbRoutes.HOME,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    composable(LtbRoutes.HOME) {
+                        HomeScreen(
+                            profile = privateProfile,
+                            chatsState = chatsState,
+                            currentUserId = currentUserId,
+                            onOpenChats = { navigateToTab(LtbRoutes.CHATS) },
+                            onOpenChatRoom = { chatId ->
+                                chatsViewModel.openChat(chatId)
+                                navController.navigate(LtbRoutes.CHAT_ROOM)
+                            },
+                            onOpenAi = { openSearch ->
+                                openAiWithSearch = openSearch
+                                navigateToTab(LtbRoutes.LTB_AI)
+                            },
+                            onOpenTool = { tool ->
+                                aiViewModel.resetToolOutput()
+                                navController.navigate(tool.route)
+                            }
+                        )
+                    }
+
+                    composable(LtbRoutes.CHATS) {
+                        ChatsListScreen(
+                            chatsState = chatsState,
+                            searchQuery = chatSearch,
+                            discoverableUsers = discoverableUsers,
+                            currentUser = privateProfile,
+                            currentUserId = currentUserId,
+                            notificationsEnabled = preferences.notificationsEnabled,
+                            onSearchChange = chatsViewModel::setSearchQuery,
+                            onOpenChat = { chatId ->
+                                chatsViewModel.openChat(chatId)
+                                navController.navigate(LtbRoutes.CHAT_ROOM)
+                            },
+                            onStartDirectChat = { me, peer ->
+                                chatsViewModel.startDirectChat(me, peer) {
+                                    navController.navigate(LtbRoutes.CHAT_ROOM)
+                                }
+                            },
+                            onCreateGroupChat = { me, title, members ->
+                                chatsViewModel.createGroupChat(me, title, members) {
+                                    navController.navigate(LtbRoutes.CHAT_ROOM)
+                                }
+                            }
+                        )
+                    }
+
+                    composable(LtbRoutes.CHAT_ROOM) {
+                        ChatRoomScreen(
+                            chat = activeChat,
+                            messagesState = activeMessages,
+                            currentUserId = currentUserId,
+                            currentUserName = privateProfile?.displayName ?: "Utilisateur",
+                            onBack = {
+                                chatsViewModel.openChat(null)
+                                navController.popBackStack()
+                            },
+                            onSendMessage = { chat, text, type, attName, attMime, attData, duration ->
+                                chatsViewModel.sendMessage(
+                                    chat = chat,
+                                    senderName = privateProfile?.displayName ?: "Utilisateur",
+                                    text = text,
+                                    messageType = type,
+                                    attachmentName = attName,
+                                    attachmentMime = attMime,
+                                    attachmentData = attData,
+                                    durationMs = duration
+                                )
+                            },
+                            onMarkRead = chatsViewModel::markMessagesAsRead,
+                            onDeleteMessage = chatsViewModel::deleteOwnMessage
+                        )
+                    }
+
+                    composable(LtbRoutes.LTB_AI) {
+                        LtbAiScreen(
+                            sessionsState = aiSessionsState,
+                            currentSession = aiCurrentSession,
+                            messages = aiMessages,
+                            streamState = aiStreamState,
+                            highlightedMessageId = aiHighlightId,
+                            searchQuery = aiSearchQuery,
+                            searchResults = aiSearchResults,
+                            initialOpenSearch = openAiWithSearch,
+                            onSelectSession = { sId, msgId -> aiViewModel.selectSession(sId, msgId) },
+                            onClearHighlight = aiViewModel::clearHighlight,
+                            onCreateNewSession = aiViewModel::createNewSession,
+                            onTogglePin = aiViewModel::togglePin,
+                            onDeleteSession = aiViewModel::deleteSession,
+                            onSendPrompt = aiViewModel::sendPrompt,
+                            onSearchKeywordsChange = aiViewModel::updateSearchKeywords,
+                            onSearchRoleFilterChange = aiViewModel::updateRoleFilter,
+                            onSearchTypeFilterChange = aiViewModel::updateTypeFilter,
+                            onSearchDateFilterChange = aiViewModel::updateDateFilter,
+                            onOpenTool = { tool ->
+                                aiViewModel.resetToolOutput()
+                                navController.navigate(tool.route)
+                            }
+                        )
+                    }
+
+                    composable(LtbRoutes.PROFILE) {
+                        ProfileScreen(
+                            privateProfile = privateProfile,
+                            publicProfile = publicProfile,
+                            preferences = preferences,
+                            onLanguageChange = mainViewModel::setLanguage,
+                            onThemeChange = mainViewModel::setThemeMode,
+                            onNotificationsToggle = mainViewModel::setNotificationsEnabled,
+                            onSaveProfile = mainViewModel::updateProfile,
+                            onOpenSetupGuide = { navController.navigate(LtbRoutes.SETUP_GUIDE) },
+                            onSignedOut = {}
+                        )
+                    }
+
+                    composable(LtbRoutes.SETUP_GUIDE) {
+                        SetupGuideScreen(onBack = { navController.popBackStack() })
+                    }
+
+                    composable(AppToolRoute.CALCULATOR.route) {
+                        CalculatorToolScreen(
+                            aiState = aiToolOutputState,
+                            onExplainWithAi = { prompt, lang ->
+                                aiViewModel.runToolAnalysis(prompt, lang, null)
+                            },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(AppToolRoute.WORD_GEN.route) {
+                        WordGeneratorToolScreen(
+                            aiState = aiToolOutputState,
+                            onGenerateWithAi = { prompt, lang ->
+                                aiViewModel.runToolAnalysis(prompt, lang, null)
+                            },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(AppToolRoute.PDF_GEN.route) {
+                        PdfGeneratorToolScreen(
+                            aiState = aiToolOutputState,
+                            onGenerateWithAi = { prompt, lang ->
+                                aiViewModel.runToolAnalysis(prompt, lang, null)
+                            },
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(AppToolRoute.DOC_READER.route) {
+                        DocumentReaderToolScreen(
+                            aiState = aiToolOutputState,
+                            onAnalyzeWithAi = aiViewModel::runToolAnalysis,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(AppToolRoute.APK_BUILDER.route) {
+                        ApkBuilderToolScreen(onBack = { navController.popBackStack() })
+                    }
+                }
+            }
+        }
+    }
+}

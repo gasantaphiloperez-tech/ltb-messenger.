@@ -1,0 +1,268 @@
+const {
+  initializeTestEnvironment,
+  assertFails,
+  assertSucceeds,
+} = require("@firebase/rules-unit-testing");
+const { test, before, after, beforeEach } = require("node:test");
+const fs = require("node:fs");
+
+let testEnv;
+const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const ALICE_UID = "alice_123";
+const BOB_UID = "bob_456";
+const CHARLIE_UID = "charlie_789";
+
+const [emulatorHost, emulatorPortStr] = (process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085").split(":");
+const emulatorPort = parseInt(emulatorPortStr, 10);
+
+before(async () => {
+  const rules = fs.readFileSync("./firestore.rules", "utf8");
+  testEnv = await initializeTestEnvironment({
+    projectId: PROJECT_ID,
+    firestore: {
+      rules,
+      host: emulatorHost,
+      port: emulatorPort,
+    },
+  });
+});
+
+after(async () => {
+  if (testEnv) {
+    await testEnv.cleanup();
+  }
+});
+
+beforeEach(async () => {
+  if (testEnv) {
+    await testEnv.clearFirestore();
+  }
+});
+
+test("Unauthenticated users cannot read or write any collection", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const past = new Date(Date.now() - 1000);
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(unauthDb.collection("public_profiles").where("discoverable", "==", true).get());
+  await assertFails(unauthDb.collection("chats").where("memberUids", "array-contains", ALICE_UID).get());
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      preferredLanguage: "fr",
+      themeMode: "system",
+      notificationsEnabled: true,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+});
+
+test("Private user profile PII isolation and partial updates", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 5000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      email: "alice@example.com",
+      preferredLanguage: "fr",
+      themeMode: "dark",
+      notificationsEnabled: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Bob cannot read Alice's private profile (PII)
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+
+  // Alice can update language and theme, preserving createdAt
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      preferredLanguage: "sg",
+      themeMode: "light",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Shadow update with ghost key must fail
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      isAdmin: true,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Tampered future timestamp must fail
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      displayName: "Alice Future",
+      updatedAt: new Date(Date.now() + 60000),
+    })
+  );
+});
+
+test("Public profiles: discoverable filter query succeeds, unfiltered query fails", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 5000);
+
+  await assertSucceeds(
+    aliceDb.collection("public_profiles").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice K.",
+      searchName: "alice k.",
+      roleLabel: "Étudiante",
+      discoverable: true,
+      online: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Filtered query matching rule succeeds
+  await assertSucceeds(
+    bobDb.collection("public_profiles").where("discoverable", "==", true).get()
+  );
+
+  // Unfiltered list fails
+  await assertFails(bobDb.collection("public_profiles").get());
+});
+
+test("Chats and messages: member access, read receipts, own-message delete, and outsider isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const created = new Date(Date.now() - 5000);
+
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("chat_1").set({
+      title: "Groupe Maths",
+      group: true,
+      createdBy: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+      lastMessageText: "Bonjour !",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageAt: created,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Filtered query for member succeeds; unfiltered fails
+  await assertSucceeds(
+    bobDb.collection("chats").where("memberUids", "array-contains", BOB_UID).get()
+  );
+  await assertFails(bobDb.collection("chats").get());
+  await assertFails(charlieDb.collection("chats").doc("chat_1").get());
+
+  // Alice sends message
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("chat_1").collection("messages").doc("msg_1").set({
+      chatId: "chat_1",
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      text: "Voici le résumé du cours.",
+      messageType: "text",
+      memberUids: [ALICE_UID, BOB_UID],
+      deliveredTo: [ALICE_UID],
+      readBy: [ALICE_UID],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Charlie cannot read Alice/Bob messages via get, unfiltered list, or querying Alice's UID
+  await assertFails(
+    charlieDb.collection("chats").doc("chat_1").collection("messages").doc("msg_1").get()
+  );
+  await assertFails(
+    charlieDb.collection("chats").doc("chat_1").collection("messages").get()
+  );
+  await assertFails(
+    charlieDb.collection("chats").doc("chat_1").collection("messages")
+      .where("memberUids", "array-contains", ALICE_UID).get()
+  );
+  await assertFails(
+    charlieDb.collection("chats").doc("chat_1").collection("messages").doc("msg_hack").set({
+      chatId: "chat_1",
+      senderId: CHARLIE_UID,
+      senderName: "Charlie",
+      text: "Intrusion",
+      messageType: "text",
+      memberUids: [ALICE_UID, BOB_UID, CHARLIE_UID],
+      deliveredTo: [CHARLIE_UID],
+      readBy: [CHARLIE_UID],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Bob can read messages and update readBy receipt, but CANNOT delete Alice's message
+  await assertSucceeds(
+    bobDb.collection("chats").doc("chat_1").collection("messages")
+      .where("memberUids", "array-contains", BOB_UID).get()
+  );
+  await assertSucceeds(
+    bobDb.collection("chats").doc("chat_1").collection("messages").doc("msg_1").update({
+      deliveredTo: [ALICE_UID, BOB_UID],
+      readBy: [ALICE_UID, BOB_UID],
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    bobDb.collection("chats").doc("chat_1").collection("messages").doc("msg_1").delete()
+  );
+
+  // Alice can delete her own message
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("chat_1").collection("messages").doc("msg_1").delete()
+  );
+});
+
+test("LTB AI sessions and messages: strict owner isolation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 5000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("ai_sessions").doc("sess_1").set({
+      userId: ALICE_UID,
+      title: "Révision Physique",
+      lastSnippet: "La loi d'Ohm...",
+      messageCount: 2,
+      pinned: false,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("ai_messages").doc("aimsg_1").set({
+      userId: ALICE_UID,
+      sessionId: "sess_1",
+      sessionTitle: "Révision Physique",
+      role: "user",
+      text: "Explique-moi la loi d'Ohm avec un exemple.",
+      attachmentType: "none",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("ai_messages").get()
+  );
+
+  // Bob cannot access Alice's AI sessions or messages
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("ai_sessions").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("ai_messages").get()
+  );
+});

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <cache-path name="shared_cache" path="." />
+    <files-path name="generated_docs" path="generated_docs/" />
+    <files-path name="voice_notes" path="voice_notes/" />
+    <files-path name="exported_apks" path="exported_apks/" />
+</paths>
