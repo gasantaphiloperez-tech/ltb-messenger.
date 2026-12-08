@@ -338,6 +338,18 @@ fun HomeScreen(
                     }
                 }
             }
+
+            item {
+                Text(
+                    text = strings.createdByCredit,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp)
+                        .testTag("home_creator_credit")
+                )
+            }
         }
     }
 }

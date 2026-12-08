@@ -139,13 +139,14 @@ private fun AppNavigation(
     onPreAuthLanguageChange: (com.example.core.AppLanguage) -> Unit
 ) {
     val auth = remember { FirebaseAuth.getInstance() }
-    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val observedUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    var authSyncTick by remember { mutableStateOf(0) }
+    val user = remember(observedUser, authSyncTick) { observedUser ?: auth.currentUser }
 
-    val user = currentUser
     if (user == null) {
         AuthScreen(
             onLanguageSelected = onPreAuthLanguageChange,
-            onAuthSuccess = {}
+            onAuthSuccess = { authSyncTick++ }
         )
     } else {
         val uid = user.uid

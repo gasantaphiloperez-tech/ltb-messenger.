@@ -46,6 +46,8 @@ jobs:
               keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
             fi
           fi
+          echo "=== EMPREINTE SHA-1 POUR FIREBASE ==="
+          keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1:|SHA256:" || true
           if [ ! -f app/google-services.json ]; then
             echo "ERREUR: app/google-services.json manquant. Re-exportez le ZIP depuis AI Studio ou ajoutez app/google-services.json."
             exit 1

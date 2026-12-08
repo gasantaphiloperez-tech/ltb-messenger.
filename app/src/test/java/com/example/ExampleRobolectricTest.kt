@@ -57,6 +57,7 @@ class ExampleRobolectricTest {
       org.junit.Assert.assertTrue(strings.navHome.isNotBlank())
       org.junit.Assert.assertTrue(strings.aiTitle.isNotBlank())
       org.junit.Assert.assertTrue(strings.openAiChat.isNotBlank())
+      org.junit.Assert.assertTrue(strings.createdByCredit.contains("santavio philopin Fran Pérez GAMBO"))
     }
   }
 }
