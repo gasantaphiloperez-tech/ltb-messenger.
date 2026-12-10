@@ -368,7 +368,8 @@ fun ChatsListScreen(
         )
     }
 
-    if (showNewDirectDialog && currentUser != null) {
+    if (showNewDirectDialog) {
+        val effectiveUser = currentUser ?: PrivateUserProfile(userId = currentUserId, displayName = "Utilisateur")
         AlertDialog(
             onDismissRequest = { showNewDirectDialog = false },
             title = { Text(strings.selectContactTitle) },
@@ -387,7 +388,7 @@ fun ChatsListScreen(
                                     .clip(RoundedCornerShape(12.dp))
                                     .clickable {
                                         showNewDirectDialog = false
-                                        onStartDirectChat(currentUser, user)
+                                        onStartDirectChat(effectiveUser, user)
                                     }
                                     .padding(10.dp),
                                 verticalAlignment = Alignment.CenterVertically
@@ -417,7 +418,8 @@ fun ChatsListScreen(
         )
     }
 
-    if (showNewGroupDialog && currentUser != null) {
+    if (showNewGroupDialog) {
+        val effectiveUser = currentUser ?: PrivateUserProfile(userId = currentUserId, displayName = "Utilisateur")
         var groupName by remember { mutableStateOf("") }
         val selectedMembers = remember { mutableStateListOf<PublicUserProfile>() }
         AlertDialog(
@@ -471,7 +473,7 @@ fun ChatsListScreen(
                     onClick = {
                         if (groupName.isNotBlank()) {
                             showNewGroupDialog = false
-                            onCreateGroupChat(currentUser, groupName, selectedMembers.toList())
+                            onCreateGroupChat(effectiveUser, groupName, selectedMembers.toList())
                         }
                     },
                     enabled = groupName.isNotBlank()

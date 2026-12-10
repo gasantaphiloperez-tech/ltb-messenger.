@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import android.graphics.Bitmap
 import android.util.Log
+import com.example.BuildConfig
 import com.example.core.AppLanguage
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.handleFirestoreError
@@ -14,8 +15,15 @@ import com.example.data.model.AiSearchTypeFilter
 import com.example.data.model.AiSession
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
+import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
@@ -24,6 +32,8 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
@@ -35,13 +45,93 @@ import java.text.Normalizer
 import java.util.UUID
 
 private const val TAG = "AiRepository"
+private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val FALLBACK_TIMEOUT_MS = 35_000L
+private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+    "unavailable",
+    "overloaded",
+    "high demand",
+    "resource exhausted",
+    "resource_exhausted",
+    "quota",
+    "rate limit",
+    "too many requests",
+    "deadline exceeded"
+)
 
 class AiRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = FirebaseAuth.getInstance()
 ) {
-    private val model by lazy {
-        Firebase.ai.generativeModel(modelName = "gemini-3.8-flash")
+    private fun createModel(modelName: String, level: ThinkingLevel): GenerativeModel =
+        Firebase.ai.generativeModel(
+            modelName = modelName,
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            }
+        )
+
+    private val primaryModel by lazy {
+        createModel(modelName = "gemini-4-hydrogen", level = ThinkingLevel.LOW)
+    }
+
+    private val fallbackModel by lazy {
+        createModel(modelName = "gemini-3.5-flash-lite", level = ThinkingLevel.MINIMAL)
+    }
+
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) {
+            return true
+        }
+        if (e is ServerException) {
+            val message = e.message.orEmpty().lowercase()
+            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+                return false
+            }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+        }
+        return false
+    }
+
+    private suspend fun <T> runWithFallback(
+        block: suspend (GenerativeModel) -> T
+    ): T {
+        try {
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primaryModel) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientAiFailure(e)) {
+                throw e
+            }
+            Log.w(TAG, "Primary model hit transient error; falling back", e)
+        }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
+    }
+
+    private fun wrapAiException(e: Exception, language: AppLanguage): Exception {
+        val raw = e.localizedMessage ?: e.message ?: "LTB AI error"
+        val lower = raw.lowercase()
+        return if (BuildConfig.DEBUG && ("app check" in lower || "token is invalid" in lower)) {
+            val hint = when (language) {
+                AppLanguage.FR -> "Cet APK Debug n'a pas le jeton App Check de l'émulateur. Compilez l'APK Release (app-release.apk) qui active reCAPTCHA Enterprise automatiquement."
+                AppLanguage.EN -> "This Debug APK lacks the emulator App Check token. Build the Release APK (app-release.apk) which enables reCAPTCHA Enterprise automatically."
+                AppLanguage.ES -> "Este APK Debug no tiene el token de App Check del emulador. Compila el APK Release (app-release.apk) con reCAPTCHA Enterprise."
+                AppLanguage.PT -> "Este APK Debug não tem o token App Check do emulador. Compile o APK Release (app-release.apk) com reCAPTCHA Enterprise."
+                AppLanguage.SG -> "APK Debug so ayeke na token ti App Check ape. Sâra APK Release (app-release.apk)."
+            }
+            Exception("$raw\n\n$hint", e)
+        } else {
+            e
+        }
     }
 
     private fun requireUserId(): String {
@@ -257,34 +347,35 @@ class AiRepository(
             append(cleanPrompt.ifBlank { "Analyze the attached content." })
         }
 
-        val accumulated = StringBuilder()
-        try {
-            withTimeout(60_000L) {
-                val inputContent = content {
-                    if (attachedImage != null) {
-                        image(attachedImage)
-                    }
-                    text(promptWithDoc)
-                }
-                model.generateContentStream(inputContent).collect { chunk ->
+        val inputContent = content {
+            if (attachedImage != null) {
+                image(attachedImage)
+            }
+            text(promptWithDoc)
+        }
+
+        val replyText = try {
+            runWithFallback { activeModel ->
+                val accumulated = StringBuilder()
+                activeModel.generateContentStream(inputContent).collect { chunk ->
                     val piece = chunk.text.orEmpty()
                     if (piece.isNotEmpty()) {
                         accumulated.append(piece)
                         onChunk(accumulated.toString())
                     }
                 }
+                accumulated.toString().trim().take(16000)
             }
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "LTB AI timed out", e)
-            return Result.failure(Exception("LTB AI timed out after 60 seconds. Please retry."))
+            return Result.failure(Exception("LTB AI timed out after fallback attempt. Please retry."))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "LTB AI inference failed", e)
-            return Result.failure(e)
+            return Result.failure(wrapAiException(e, language))
         }
 
-        val replyText = accumulated.toString().trim().take(16000)
         if (replyText.isBlank()) {
             return Result.failure(IllegalStateException("LTB AI returned an empty response."))
         }
@@ -331,14 +422,14 @@ class AiRepository(
     ): Result<String> {
         return try {
             val fullPrompt = "Respond in ${language.aiLanguageName}.\n\n$prompt"
-            val response = withTimeout(60_000L) {
+            val response = runWithFallback { activeModel ->
                 if (attachedImage != null) {
-                    model.generateContent(content {
+                    activeModel.generateContent(content {
                         image(attachedImage)
                         text(fullPrompt)
                     })
                 } else {
-                    model.generateContent(fullPrompt)
+                    activeModel.generateContent(fullPrompt)
                 }
             }
             val text = response.text?.trim()
@@ -349,12 +440,12 @@ class AiRepository(
             }
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "Quick AI generation timed out", e)
-            Result.failure(Exception("LTB AI timed out after 60 seconds."))
+            Result.failure(Exception("LTB AI timed out after fallback attempt."))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Quick AI generation failed", e)
-            Result.failure(e)
+            Result.failure(wrapAiException(e, language))
         }
     }
 
