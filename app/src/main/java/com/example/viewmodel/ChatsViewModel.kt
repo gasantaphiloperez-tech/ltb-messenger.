@@ -38,6 +38,9 @@ class ChatsViewModel(
     private val _actionError = MutableStateFlow<String?>(null)
     val actionError: StateFlow<String?> = _actionError.asStateFlow()
 
+    private val _isCreatingChat = MutableStateFlow(false)
+    val isCreatingChat: StateFlow<Boolean> = _isCreatingChat.asStateFlow()
+
     val chatsState: StateFlow<UiState<List<ChatConversation>>> = repository.observeChats(currentUserId)
         .combine(_searchQuery) { chats, query ->
             val clean = query.trim().lowercase()
@@ -130,12 +133,18 @@ class ChatsViewModel(
         onOpened: (String) -> Unit
     ) {
         viewModelScope.launch {
-            repository.createOrOpenDirectChat(currentUser, peer)
-                .onSuccess { chatId ->
-                    _activeChatId.value = chatId
-                    onOpened(chatId)
-                }
-                .onFailure { _actionError.value = it.localizedMessage }
+            _actionError.value = null
+            _isCreatingChat.value = true
+            try {
+                repository.createOrOpenDirectChat(currentUser, peer)
+                    .onSuccess { chatId ->
+                        _activeChatId.value = chatId
+                        onOpened(chatId)
+                    }
+                    .onFailure { _actionError.value = it.localizedMessage ?: "Impossible d'ouvrir la discussion" }
+            } finally {
+                _isCreatingChat.value = false
+            }
         }
     }
 
@@ -146,12 +155,18 @@ class ChatsViewModel(
         onCreated: (String) -> Unit
     ) {
         viewModelScope.launch {
-            repository.createGroupChat(currentUser, title, members)
-                .onSuccess { chatId ->
-                    _activeChatId.value = chatId
-                    onCreated(chatId)
-                }
-                .onFailure { _actionError.value = it.localizedMessage }
+            _actionError.value = null
+            _isCreatingChat.value = true
+            try {
+                repository.createGroupChat(currentUser, title, members)
+                    .onSuccess { chatId ->
+                        _activeChatId.value = chatId
+                        onCreated(chatId)
+                    }
+                    .onFailure { _actionError.value = it.localizedMessage ?: "Impossible de créer le groupe" }
+            } finally {
+                _isCreatingChat.value = false
+            }
         }
     }
 

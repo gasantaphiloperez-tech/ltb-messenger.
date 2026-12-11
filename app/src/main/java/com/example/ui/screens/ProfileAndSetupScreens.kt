@@ -28,6 +28,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -54,6 +56,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
@@ -77,6 +81,7 @@ fun ProfileScreen(
     onThemeChange: (ThemeMode) -> Unit,
     onNotificationsToggle: (Boolean) -> Unit,
     onSaveProfile: (name: String, bio: String, role: String, photoUrl: String?, discoverable: Boolean) -> Unit,
+    onSaveAiApiKey: (String) -> Unit,
     onOpenSetupGuide: () -> Unit,
     onSignedOut: () -> Unit
 ) {
@@ -99,6 +104,10 @@ fun ProfileScreen(
     var discoverable by remember(publicProfile?.discoverable) {
         mutableStateOf(publicProfile?.discoverable ?: true)
     }
+    var aiKeyInput by remember(preferences.aiApiKey) {
+        mutableStateOf(preferences.aiApiKey)
+    }
+    var showAiKey by remember { mutableStateOf(false) }
 
     val notificationPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -315,6 +324,74 @@ fun ProfileScreen(
                 }
             }
 
+            // On-device LTB AI Key (stays strictly on this phone, never stored in APK)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(strings.aiKeySectionTitle, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = strings.aiKeyHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = aiKeyInput,
+                        onValueChange = { aiKeyInput = it },
+                        label = { Text(strings.aiKeyLabel) },
+                        singleLine = true,
+                        visualTransformation = if (showAiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showAiKey = !showAiKey }) {
+                                Icon(
+                                    imageVector = if (showAiKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = strings.aiKeyLabel
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("profile_ai_key_input")
+                    )
+                    val trimmedKey = aiKeyInput.trim()
+                    val isKeyValid = trimmedKey.isEmpty() || (trimmedKey.startsWith("AIza") && trimmedKey.length >= 20)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                onSaveAiApiKey(trimmedKey)
+                                Toast.makeText(context, strings.aiKeySavedMessage, Toast.LENGTH_SHORT).show()
+                            },
+                            enabled = isKeyValid && trimmedKey.isNotEmpty(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("profile_ai_key_save_btn")
+                        ) {
+                            Text(strings.saveProfile)
+                        }
+                        if (preferences.aiApiKey.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    aiKeyInput = ""
+                                    onSaveAiApiKey("")
+                                    Toast.makeText(context, strings.aiKeyClearButton, Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.testTag("profile_ai_key_clear_btn")
+                            ) {
+                                Text(strings.aiKeyClearButton)
+                            }
+                        }
+                    }
+                }
+            }
+
             // Setup & Architecture Guide
             OutlinedButton(
                 onClick = onOpenSetupGuide,
@@ -383,9 +460,9 @@ fun SetupGuideScreen(onBack: () -> Unit) {
                     "• Firebase Cloud Messaging & Storage : Actifs dans la console Firebase si vous souhaitez ajouter des push serveur ou des vidéos volumineuses (>1 Mo)."
             )
             GuideSection(
-                title = "2. Backend sécurisé LTB AI (Firebase AI Logic / OpenAI Proxy)",
-                body = "• LTB AI utilise Firebase AI Logic (Firebase.ai) sécurisé par Firebase App Check — aucune clé API secrète n'est stockée dans l'APK.\n" +
-                    "• Pour connecter un backend OpenAI personnalisé : déployez une Firebase Cloud Function HTTPS qui lit process.env.OPENAI_API_KEY côté serveur, vérifie le jeton Firebase Auth ID Token (Authorization: Bearer <idToken>), et relaie les requêtes à l'API OpenAI."
+                title = "2. Activation de LTB AI sur APK hors Google Play",
+                body = "• Dans AI Studio ou Google Play, LTB AI utilise Firebase AI Logic (Firebase.ai).\n" +
+                    "• Sur un APK installé manuellement depuis GitHub, il suffit de coller votre clé gratuite Google AI Studio (AIza...) dans Profil → Clé LTB AI. Elle reste stockée uniquement sur votre téléphone."
             )
             GuideSection(
                 title = "3. Compilation d'un fichier APK installable",

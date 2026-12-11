@@ -193,22 +193,33 @@ class MessagingRepository(
         var docPath = "chats"
         return try {
             val uid = requireUserId()
-            val sortedIds = listOf(uid, peer.userId).sorted()
-            val deterministicId = "dm_${sortedIds[0].take(48)}_${sortedIds[1].take(48)}"
-                .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+            val isSelfChat = peer.userId == uid
+            val deterministicId = if (isSelfChat) {
+                "notes_${uid.take(64)}".replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+            } else {
+                val sortedIds = listOf(uid, peer.userId).sorted()
+                "dm_${sortedIds[0].take(48)}_${sortedIds[1].take(48)}"
+                    .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+            }
+            val memberUids = if (isSelfChat) listOf(uid) else listOf(uid, peer.userId).sorted()
+            val memberNames = if (isSelfChat) {
+                mapOf(uid to currentUser.displayName.ifBlank { "Mes notes" })
+            } else {
+                mapOf(
+                    uid to currentUser.displayName.ifBlank { "Moi" },
+                    peer.userId to peer.displayName.ifBlank { "Contact" }
+                )
+            }
             val chatRef = db.collection("chats").document(deterministicId)
             docPath = chatRef.path
-            val existing = chatRef.get().await()
-            if (!existing.exists()) {
+            val existing = runCatching { chatRef.get().await() }.getOrNull()
+            if (existing == null || !existing.exists()) {
                 val payload = mapOf(
-                    "title" to peer.displayName.take(100),
+                    "title" to (if (isSelfChat) "Mes notes personnelles" else peer.displayName.ifBlank { "Discussion" }).take(100),
                     "group" to false,
                     "createdBy" to uid,
-                    "memberUids" to sortedIds,
-                    "memberNames" to mapOf(
-                        uid to currentUser.displayName.ifBlank { "Moi" },
-                        peer.userId to peer.displayName
-                    ),
+                    "memberUids" to memberUids,
+                    "memberNames" to memberNames,
                     "lastMessageText" to "",
                     "lastMessageSenderId" to "",
                     "lastMessageAt" to FieldValue.serverTimestamp(),
@@ -239,7 +250,7 @@ class MessagingRepository(
             val memberUids = (listOf(uid) + members.map { it.userId }).distinct().take(50)
             val memberNames = buildMap {
                 put(uid, currentUser.displayName.ifBlank { "Moi" })
-                members.forEach { put(it.userId, it.displayName) }
+                members.forEach { put(it.userId, it.displayName.ifBlank { "Membre" }) }
             }
             val chatId = "grp_${UUID.randomUUID().toString().replace("-", "").take(20)}"
             val chatRef = db.collection("chats").document(chatId)

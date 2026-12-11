@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.graphics.Bitmap
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -44,8 +45,11 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.ManageSearch
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -74,6 +78,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.AppLanguage
@@ -123,7 +129,9 @@ fun LtbAiScreen(
     onSearchRoleFilterChange: (AiSearchRoleFilter) -> Unit,
     onSearchTypeFilterChange: (AiSearchTypeFilter) -> Unit,
     onSearchDateFilterChange: (AiSearchDateFilter) -> Unit,
-    onOpenTool: (AppToolRoute) -> Unit
+    onOpenTool: (AppToolRoute) -> Unit,
+    hasUserApiKey: Boolean = false,
+    onSaveAiApiKey: (String) -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val language = LocalAppLanguage.current
@@ -139,6 +147,9 @@ fun LtbAiScreen(
     var showSearchPanel by remember(initialOpenSearch) { mutableStateOf(initialOpenSearch) }
     var showSessionsSheet by remember { mutableStateOf(false) }
     var showToolsDialog by remember { mutableStateOf(false) }
+    var showApiKeyDialog by remember { mutableStateOf(false) }
+    var apiKeyDraft by remember { mutableStateOf("") }
+    var revealKeyDraft by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
 
@@ -183,10 +194,14 @@ fun LtbAiScreen(
         }
     }
 
-    // Auto-scroll on new messages or streaming
+    // Auto-scroll on new messages, streaming, or errors
     LaunchedEffect(messages.size, streamState) {
-        if (highlightedMessageId == null && messages.isNotEmpty()) {
-            listState.animateScrollToItem((messages.size - 1).coerceAtLeast(0))
+        if (highlightedMessageId == null) {
+            val hasTrailingStatus = streamState !is AiStreamState.Idle && streamState !is AiStreamState.Success
+            val targetIdx = if (hasTrailingStatus) messages.size else (messages.size - 1).coerceAtLeast(0)
+            if (messages.isNotEmpty() || hasTrailingStatus) {
+                listState.animateScrollToItem(targetIdx)
+            }
         }
     }
 
@@ -298,6 +313,40 @@ fun LtbAiScreen(
                                 )
                             }
                         )
+                    }
+                }
+
+                if (!com.example.BuildConfig.DEBUG &&
+                    !hasUserApiKey &&
+                    com.example.BuildConfig.LTB_AI_RELAY_URL.isBlank()
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = strings.aiKeyHint,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = { showApiKeyDialog = true },
+                                modifier = Modifier.testTag("ai_banner_activate_key_btn")
+                            ) {
+                                Text(strings.aiActivateShort)
+                            }
+                        }
                     }
                 }
 
@@ -428,17 +477,36 @@ fun LtbAiScreen(
                                 }
                             } else if (streamState is AiStreamState.Error) {
                                 item {
+                                    val needsKeyActivation = !hasUserApiKey && (
+                                        streamState.message.contains("app check", ignoreCase = true) ||
+                                            streamState.message.contains("token is invalid", ignoreCase = true) ||
+                                            streamState.message.contains("AIza")
+                                        )
                                     Surface(
                                         shape = RoundedCornerShape(14.dp),
                                         color = MaterialTheme.colorScheme.errorContainer,
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text(
-                                            text = streamState.message,
-                                            color = MaterialTheme.colorScheme.onErrorContainer,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            modifier = Modifier.padding(12.dp)
-                                        )
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = streamState.message,
+                                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                            if (needsKeyActivation) {
+                                                Button(
+                                                    onClick = { showApiKeyDialog = true },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("ai_activate_key_btn")
+                                                ) {
+                                                    Text(strings.aiKeyActivateButton)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -687,6 +755,57 @@ fun LtbAiScreen(
             },
             confirmButton = {
                 TextButton(onClick = { showToolsDialog = false }) {
+                    Text(strings.cancelAction)
+                }
+            }
+        )
+    }
+
+    if (showApiKeyDialog) {
+        val trimmedKey = apiKeyDraft.trim()
+        val isValid = trimmedKey.startsWith("AIza") && trimmedKey.length >= 20
+        AlertDialog(
+            onDismissRequest = { showApiKeyDialog = false },
+            title = { Text(strings.aiKeySectionTitle) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(strings.aiKeyHint, style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(
+                        value = apiKeyDraft,
+                        onValueChange = { apiKeyDraft = it },
+                        label = { Text(strings.aiKeyLabel) },
+                        singleLine = true,
+                        visualTransformation = if (revealKeyDraft) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { revealKeyDraft = !revealKeyDraft }) {
+                                Icon(
+                                    imageVector = if (revealKeyDraft) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = strings.aiKeyLabel
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ai_dialog_key_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSaveAiApiKey(trimmedKey)
+                        showApiKeyDialog = false
+                        apiKeyDraft = ""
+                        Toast.makeText(context, strings.aiKeySavedMessage, Toast.LENGTH_SHORT).show()
+                    },
+                    enabled = isValid,
+                    modifier = Modifier.testTag("ai_dialog_key_save_btn")
+                ) {
+                    Text(strings.saveProfile)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showApiKeyDialog = false }) {
                     Text(strings.cancelAction)
                 }
             }

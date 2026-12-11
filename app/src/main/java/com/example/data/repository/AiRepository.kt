@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.graphics.Bitmap
+import android.util.Base64
 import android.util.Log
 import com.example.BuildConfig
 import com.example.core.AppLanguage
@@ -31,6 +32,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -40,9 +42,17 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.text.Normalizer
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 private const val TAG = "AiRepository"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
@@ -63,8 +73,160 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
 
 class AiRepository(
     private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = FirebaseAuth.getInstance()
+    private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
+    private val relayUrlProvider: () -> String = { BuildConfig.LTB_AI_RELAY_URL },
+    private val userApiKeyProvider: () -> String = { "" }
 ) {
+    private val relayClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private fun resolveUserApiKey(): String? {
+        val candidate = userApiKeyProvider().trim()
+        return candidate.takeIf { it.startsWith("AIza") && it.length >= 20 }
+    }
+
+    private fun resolveRelayUrl(): String? {
+        val candidate = relayUrlProvider().trim().ifBlank { BuildConfig.LTB_AI_RELAY_URL.trim() }
+        return if (candidate.startsWith("https://", ignoreCase = true) && candidate.length > 10) {
+            candidate
+        } else {
+            null
+        }
+    }
+
+    private suspend fun callDirectGeminiApi(
+        apiKey: String,
+        prompt: String,
+        attachedImage: Bitmap?
+    ): String {
+        val partsArray = org.json.JSONArray().apply {
+            if (attachedImage != null) {
+                val jpegBytes = withContext(Dispatchers.Default) {
+                    val out = ByteArrayOutputStream()
+                    attachedImage.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                    out.toByteArray()
+                }
+                put(JSONObject().apply {
+                    put("inlineData", JSONObject().apply {
+                        put("mimeType", "image/jpeg")
+                        put("data", Base64.encodeToString(jpegBytes, Base64.NO_WRAP))
+                    })
+                })
+            }
+            if (prompt.isNotBlank()) {
+                put(JSONObject().apply { put("text", prompt.take(16000)) })
+            }
+        }
+
+        val payload = JSONObject().apply {
+            put("contents", org.json.JSONArray().put(JSONObject().apply {
+                put("role", "user")
+                put("parts", partsArray)
+            }))
+            put("generationConfig", JSONObject().apply {
+                put("temperature", 0.7)
+                put("maxOutputTokens", 2048)
+            })
+        }.toString()
+
+        val models = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite")
+        var lastError = "LTB AI request failed."
+
+        return withContext(Dispatchers.IO) {
+            for (model in models) {
+                val request = Request.Builder()
+                    .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                    .addHeader("Content-Type", "application/json")
+                    .addHeader("x-goog-api-key", apiKey)
+                    .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+
+                relayClient.newCall(request).execute().use { response ->
+                    val rawBody = response.body?.string().orEmpty()
+                    val parsed = runCatching { JSONObject(rawBody) }.getOrNull()
+                    if (response.isSuccessful) {
+                        val candidates = parsed?.optJSONArray("candidates")
+                        val parts = candidates?.optJSONObject(0)
+                            ?.optJSONObject("content")
+                            ?.optJSONArray("parts")
+                        val reply = buildString {
+                            if (parts != null) {
+                                for (i in 0 until parts.length()) {
+                                    append(parts.optJSONObject(i)?.optString("text").orEmpty())
+                                }
+                            }
+                        }.trim()
+                        if (reply.isNotBlank()) {
+                            return@withContext reply
+                        }
+                        throw IllegalStateException("LTB AI returned an empty response.")
+                    }
+
+                    val errMsg = parsed?.optJSONObject("error")?.optString("message").orEmpty()
+                        .ifBlank { "Gemini HTTP ${response.code}" }
+                    lastError = errMsg
+                    if (response.code !in setOf(404, 429, 500, 503, 504)) {
+                        throw IllegalStateException(errMsg)
+                    }
+                }
+            }
+            throw IllegalStateException(lastError)
+        }
+    }
+
+    private suspend fun callRelayEndpoint(
+        relayUrl: String,
+        prompt: String,
+        attachedImage: Bitmap?
+    ): String {
+        val user = auth.currentUser
+            ?: throw IllegalStateException("User must be signed in with Google before using LTB AI.")
+        val idToken = user.getIdToken(false).await().token
+            ?: throw IllegalStateException("Unable to obtain Firebase Auth ID token.")
+
+        val bodyJson = JSONObject().apply {
+            put("prompt", prompt.take(16000))
+            if (attachedImage != null) {
+                val jpegBytes = withContext(Dispatchers.Default) {
+                    val out = ByteArrayOutputStream()
+                    attachedImage.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                    out.toByteArray()
+                }
+                put("imageBase64", Base64.encodeToString(jpegBytes, Base64.NO_WRAP))
+                put("imageMimeType", "image/jpeg")
+            }
+        }
+
+        val requestBody = bodyJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+        val request = Request.Builder()
+            .url(relayUrl)
+            .addHeader("Authorization", "Bearer $idToken")
+            .addHeader("Content-Type", "application/json")
+            .post(requestBody)
+            .build()
+
+        return withContext(Dispatchers.IO) {
+            relayClient.newCall(request).execute().use { response ->
+                val rawBody = response.body?.string().orEmpty()
+                val parsed = runCatching { JSONObject(rawBody) }.getOrNull()
+                if (!response.isSuccessful) {
+                    val errMsg = parsed?.optString("error").orEmpty()
+                        .ifBlank { "LTB AI relay HTTP ${response.code}" }
+                    throw IllegalStateException(errMsg)
+                }
+                val text = parsed?.optString("text").orEmpty().trim()
+                if (text.isBlank()) {
+                    throw IllegalStateException("LTB AI relay returned an empty response.")
+                }
+                text
+            }
+        }
+    }
     private fun createModel(modelName: String, level: ThinkingLevel): GenerativeModel =
         Firebase.ai.generativeModel(
             modelName = modelName,
@@ -120,13 +282,13 @@ class AiRepository(
     private fun wrapAiException(e: Exception, language: AppLanguage): Exception {
         val raw = e.localizedMessage ?: e.message ?: "LTB AI error"
         val lower = raw.lowercase()
-        return if (BuildConfig.DEBUG && ("app check" in lower || "token is invalid" in lower)) {
+        return if ("app check" in lower || "token is invalid" in lower) {
             val hint = when (language) {
-                AppLanguage.FR -> "Cet APK Debug n'a pas le jeton App Check de l'émulateur. Compilez l'APK Release (app-release.apk) qui active reCAPTCHA Enterprise automatiquement."
-                AppLanguage.EN -> "This Debug APK lacks the emulator App Check token. Build the Release APK (app-release.apk) which enables reCAPTCHA Enterprise automatically."
-                AppLanguage.ES -> "Este APK Debug no tiene el token de App Check del emulador. Compila el APK Release (app-release.apk) con reCAPTCHA Enterprise."
-                AppLanguage.PT -> "Este APK Debug não tem o token App Check do emulador. Compile o APK Release (app-release.apk) com reCAPTCHA Enterprise."
-                AppLanguage.SG -> "APK Debug so ayeke na token ti App Check ape. Sâra APK Release (app-release.apk)."
+                AppLanguage.FR -> "Appuyez sur « Activer avec ma clé » ci-dessous (ou Profil → Clé LTB AI) et collez votre clé Google AI Studio (AIza...)."
+                AppLanguage.EN -> "Tap \"Activate with my key\" below (or Profile → LTB AI Key) and paste your Google AI Studio key (AIza...)."
+                AppLanguage.ES -> "Toca \"Activar con mi clave\" abajo (o Perfil → Clave LTB AI) y pega tu clave (AIza...)."
+                AppLanguage.PT -> "Toque em \"Ativar com a minha chave\" abaixo (ou Perfil → Chave LTB AI) e cole a sua chave (AIza...)."
+                AppLanguage.SG -> "Pusu « Zia clé LTB AI » na gbe ni wala na yâ ti Profil na zia clé ti mo (AIza...)."
             }
             Exception("$raw\n\n$hint", e)
         } else {
@@ -347,24 +509,35 @@ class AiRepository(
             append(cleanPrompt.ifBlank { "Analyze the attached content." })
         }
 
-        val inputContent = content {
-            if (attachedImage != null) {
-                image(attachedImage)
-            }
-            text(promptWithDoc)
-        }
-
+        val userApiKey = resolveUserApiKey()
+        val relayUrl = resolveRelayUrl()
         val replyText = try {
-            runWithFallback { activeModel ->
-                val accumulated = StringBuilder()
-                activeModel.generateContentStream(inputContent).collect { chunk ->
-                    val piece = chunk.text.orEmpty()
-                    if (piece.isNotEmpty()) {
-                        accumulated.append(piece)
-                        onChunk(accumulated.toString())
+            if (userApiKey != null) {
+                val direct = callDirectGeminiApi(userApiKey, promptWithDoc, attachedImage).trim().take(16000)
+                if (direct.isNotEmpty()) onChunk(direct)
+                direct
+            } else if (relayUrl != null) {
+                val relayed = callRelayEndpoint(relayUrl, promptWithDoc, attachedImage).trim().take(16000)
+                if (relayed.isNotEmpty()) onChunk(relayed)
+                relayed
+            } else {
+                val inputContent = content {
+                    if (attachedImage != null) {
+                        image(attachedImage)
                     }
+                    text(promptWithDoc)
                 }
-                accumulated.toString().trim().take(16000)
+                runWithFallback { activeModel ->
+                    val accumulated = StringBuilder()
+                    activeModel.generateContentStream(inputContent).collect { chunk ->
+                        val piece = chunk.text.orEmpty()
+                        if (piece.isNotEmpty()) {
+                            accumulated.append(piece)
+                            onChunk(accumulated.toString())
+                        }
+                    }
+                    accumulated.toString().trim().take(16000)
+                }
             }
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "LTB AI timed out", e)
@@ -422,17 +595,25 @@ class AiRepository(
     ): Result<String> {
         return try {
             val fullPrompt = "Respond in ${language.aiLanguageName}.\n\n$prompt"
-            val response = runWithFallback { activeModel ->
-                if (attachedImage != null) {
-                    activeModel.generateContent(content {
-                        image(attachedImage)
-                        text(fullPrompt)
-                    })
-                } else {
-                    activeModel.generateContent(fullPrompt)
+            val userApiKey = resolveUserApiKey()
+            val relayUrl = resolveRelayUrl()
+            val text = if (userApiKey != null) {
+                callDirectGeminiApi(userApiKey, fullPrompt, attachedImage)
+            } else if (relayUrl != null) {
+                callRelayEndpoint(relayUrl, fullPrompt, attachedImage)
+            } else {
+                val response = runWithFallback { activeModel ->
+                    if (attachedImage != null) {
+                        activeModel.generateContent(content {
+                            image(attachedImage)
+                            text(fullPrompt)
+                        })
+                    } else {
+                        activeModel.generateContent(fullPrompt)
+                    }
                 }
+                response.text?.trim()
             }
-            val text = response.text?.trim()
             if (text.isNullOrBlank()) {
                 Result.failure(IllegalStateException("LTB AI returned an empty response."))
             } else {

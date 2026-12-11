@@ -28,12 +28,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import java.util.concurrent.atomic.AtomicReference
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -169,6 +171,7 @@ private fun AuthenticatedAppShell(
     val strings = LocalAppStrings.current
     val navController = rememberNavController()
     var openAiWithSearch by remember { mutableStateOf(false) }
+    var openChatsWithChooser by remember { mutableStateOf(false) }
 
     val mainViewModel: MainAppViewModel = viewModel(
         key = "main_$currentUserId",
@@ -200,6 +203,15 @@ private fun AuthenticatedAppShell(
         }
     )
 
+    val activeRelayUrl = preferences.aiRelayUrl.trim().ifBlank { BuildConfig.LTB_AI_RELAY_URL.trim() }
+    val activeUserApiKey = preferences.aiApiKey.trim()
+    val relayUrlRef = remember(currentUserId) { AtomicReference(activeRelayUrl) }
+    val apiKeyRef = remember(currentUserId) { AtomicReference(activeUserApiKey) }
+    SideEffect {
+        relayUrlRef.set(activeRelayUrl)
+        apiKeyRef.set(activeUserApiKey)
+    }
+
     val aiViewModel: AiAssistantViewModel = viewModel(
         key = "ai_$currentUserId",
         factory = viewModelFactory {
@@ -207,7 +219,11 @@ private fun AuthenticatedAppShell(
                 val app = checkNotNull(this[APPLICATION_KEY])
                 val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
                 AiAssistantViewModel(
-                    repository = AiRepository(db),
+                    repository = AiRepository(
+                        db = db,
+                        relayUrlProvider = { relayUrlRef.get() },
+                        userApiKeyProvider = { apiKeyRef.get() }
+                    ),
                     currentUserId = currentUserId
                 )
             }
@@ -223,6 +239,8 @@ private fun AuthenticatedAppShell(
     val discoverableUsers by chatsViewModel.discoverableUsers.collectAsStateWithLifecycle()
     val activeChat by chatsViewModel.activeChat.collectAsStateWithLifecycle()
     val activeMessages by chatsViewModel.activeMessages.collectAsStateWithLifecycle()
+    val chatsActionError by chatsViewModel.actionError.collectAsStateWithLifecycle()
+    val isCreatingChat by chatsViewModel.isCreatingChat.collectAsStateWithLifecycle()
 
     val aiSessionsState by aiViewModel.sessionsState.collectAsStateWithLifecycle()
     val aiCurrentSession by aiViewModel.currentSession.collectAsStateWithLifecycle()
@@ -317,7 +335,10 @@ private fun AuthenticatedAppShell(
                             profile = privateProfile,
                             chatsState = chatsState,
                             currentUserId = currentUserId,
-                            onOpenChats = { navigateToTab(LtbRoutes.CHATS) },
+                            onOpenChats = {
+                                openChatsWithChooser = true
+                                navigateToTab(LtbRoutes.CHATS)
+                            },
                             onOpenChatRoom = { chatId ->
                                 chatsViewModel.openChat(chatId)
                                 navController.navigate(LtbRoutes.CHAT_ROOM)
@@ -355,7 +376,12 @@ private fun AuthenticatedAppShell(
                                 chatsViewModel.createGroupChat(me, title, members) {
                                     navController.navigate(LtbRoutes.CHAT_ROOM)
                                 }
-                            }
+                            },
+                            actionError = chatsActionError,
+                            isCreatingChat = isCreatingChat,
+                            initialOpenNewChat = openChatsWithChooser,
+                            onConsumeInitialNewChat = { openChatsWithChooser = false },
+                            onClearError = chatsViewModel::clearError
                         )
                     }
 
@@ -409,6 +435,11 @@ private fun AuthenticatedAppShell(
                             onOpenTool = { tool ->
                                 aiViewModel.resetToolOutput()
                                 navController.navigate(tool.route)
+                            },
+                            hasUserApiKey = activeUserApiKey.isNotBlank(),
+                            onSaveAiApiKey = { newKey ->
+                                mainViewModel.setAiApiKey(newKey)
+                                aiViewModel.clearStreamError()
                             }
                         )
                     }
@@ -422,6 +453,7 @@ private fun AuthenticatedAppShell(
                             onThemeChange = mainViewModel::setThemeMode,
                             onNotificationsToggle = mainViewModel::setNotificationsEnabled,
                             onSaveProfile = mainViewModel::updateProfile,
+                            onSaveAiApiKey = mainViewModel::setAiApiKey,
                             onOpenSetupGuide = { navController.navigate(LtbRoutes.SETUP_GUIDE) },
                             onSignedOut = {}
                         )

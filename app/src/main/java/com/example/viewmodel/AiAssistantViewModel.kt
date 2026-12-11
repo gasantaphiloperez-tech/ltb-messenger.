@@ -231,4 +231,10 @@ class AiAssistantViewModel(
     fun resetToolOutput() {
         _toolOutputState.value = AiStreamState.Idle
     }
+
+    fun clearStreamError() {
+        if (_streamState.value is AiStreamState.Error) {
+            _streamState.value = AiStreamState.Idle
+        }
+    }
 }

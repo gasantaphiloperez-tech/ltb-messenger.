@@ -59,6 +59,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -112,7 +113,12 @@ fun ChatsListScreen(
     onSearchChange: (String) -> Unit,
     onOpenChat: (String) -> Unit,
     onStartDirectChat: (PrivateUserProfile, PublicUserProfile) -> Unit,
-    onCreateGroupChat: (PrivateUserProfile, String, List<PublicUserProfile>) -> Unit
+    onCreateGroupChat: (PrivateUserProfile, String, List<PublicUserProfile>) -> Unit,
+    actionError: String? = null,
+    isCreatingChat: Boolean = false,
+    initialOpenNewChat: Boolean = false,
+    onConsumeInitialNewChat: () -> Unit = {},
+    onClearError: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val context = LocalContext.current
@@ -120,6 +126,13 @@ fun ChatsListScreen(
     var showNewGroupDialog by remember { mutableStateOf(false) }
     var showActionMenuDialog by remember { mutableStateOf(false) }
     var lastNotifiedTimestamp by remember { mutableStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(initialOpenNewChat) {
+        if (initialOpenNewChat) {
+            showActionMenuDialog = true
+            onConsumeInitialNewChat()
+        }
+    }
 
     val chats = (chatsState as? UiState.Success)?.data.orEmpty()
 
@@ -178,6 +191,40 @@ fun ChatsListScreen(
             }
 
             Spacer(modifier = Modifier.height(10.dp))
+
+            if (isCreatingChat) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            if (!actionError.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = actionError,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = onClearError) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = strings.cancelAction,
+                                tint = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                }
+            }
 
             OutlinedTextField(
                 value = searchQuery,
@@ -341,7 +388,9 @@ fun ChatsListScreen(
                             showActionMenuDialog = false
                             showNewDirectDialog = true
                         },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("action_new_direct_btn")
                     ) {
                         Icon(Icons.Filled.PersonAdd, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
@@ -352,7 +401,9 @@ fun ChatsListScreen(
                             showActionMenuDialog = false
                             showNewGroupDialog = true
                         },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("action_new_group_btn")
                     ) {
                         Icon(Icons.Filled.GroupAdd, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
@@ -370,17 +421,56 @@ fun ChatsListScreen(
 
     if (showNewDirectDialog) {
         val effectiveUser = currentUser ?: PrivateUserProfile(userId = currentUserId, displayName = "Utilisateur")
+        val selfPeer = PublicUserProfile(
+            userId = currentUserId,
+            displayName = strings.selfNotesTitle,
+            roleLabel = effectiveUser.displayName.ifBlank { "Moi" }
+        )
         AlertDialog(
             onDismissRequest = { showNewDirectDialog = false },
             title = { Text(strings.selectContactTitle) },
             text = {
-                if (discoverableUsers.isEmpty()) {
-                    Text(strings.noContactsFound, style = MaterialTheme.typography.bodyMedium)
-                } else {
-                    LazyColumn(
-                        modifier = Modifier.height(280.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                LazyColumn(
+                    modifier = Modifier.height(280.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    item(key = "self_notes") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
+                                .clickable {
+                                    showNewDirectDialog = false
+                                    onStartDirectChat(effectiveUser, selfPeer)
+                                }
+                                .padding(10.dp)
+                                .testTag("direct_self_notes_item"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            UserAvatar(name = selfPeer.displayName, photoUrl = effectiveUser.photoUrl, size = 40.dp)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text(selfPeer.displayName, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    selfPeer.roleLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    if (discoverableUsers.isEmpty()) {
+                        item(key = "no_contacts_hint") {
+                            Text(
+                                text = strings.noContactsFound,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 8.dp)
+                            )
+                        }
+                    } else {
                         items(discoverableUsers, key = { it.userId }) { user ->
                             Row(
                                 modifier = Modifier
@@ -421,6 +511,7 @@ fun ChatsListScreen(
     if (showNewGroupDialog) {
         val effectiveUser = currentUser ?: PrivateUserProfile(userId = currentUserId, displayName = "Utilisateur")
         var groupName by remember { mutableStateOf("") }
+        var showGroupNameError by remember { mutableStateOf(false) }
         val selectedMembers = remember { mutableStateListOf<PublicUserProfile>() }
         AlertDialog(
             onDismissRequest = { showNewGroupDialog = false },
@@ -429,10 +520,19 @@ fun ChatsListScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
                         value = groupName,
-                        onValueChange = { groupName = it },
+                        onValueChange = {
+                            groupName = it
+                            if (it.isNotBlank()) showGroupNameError = false
+                        },
                         placeholder = { Text(strings.groupNamePlaceholder) },
+                        isError = showGroupNameError,
+                        supportingText = if (showGroupNameError) {
+                            { Text(strings.groupNameRequiredError) }
+                        } else null,
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("new_group_name_input")
                     )
                     if (discoverableUsers.isEmpty()) {
                         Text(strings.noContactsFound, style = MaterialTheme.typography.bodySmall)
@@ -471,12 +571,14 @@ fun ChatsListScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        if (groupName.isNotBlank()) {
+                        if (groupName.isBlank()) {
+                            showGroupNameError = true
+                        } else {
                             showNewGroupDialog = false
                             onCreateGroupChat(effectiveUser, groupName, selectedMembers.toList())
                         }
                     },
-                    enabled = groupName.isNotBlank()
+                    modifier = Modifier.testTag("create_group_confirm_btn")
                 ) {
                     Text(strings.createGroupButton)
                 }

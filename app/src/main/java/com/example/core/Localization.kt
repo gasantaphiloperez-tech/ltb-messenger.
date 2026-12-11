@@ -144,7 +144,16 @@ data class AppStrings(
     val notificationsSetting: String,
     val discoverableSetting: String,
     val setupGuideButton: String,
-    val signOutButton: String
+    val signOutButton: String,
+    val aiKeySectionTitle: String,
+    val aiKeyLabel: String,
+    val aiKeyHint: String,
+    val aiKeySavedMessage: String,
+    val aiKeyActivateButton: String,
+    val aiKeyClearButton: String,
+    val aiActivateShort: String,
+    val groupNameRequiredError: String,
+    val selfNotesTitle: String
 )
 
 fun stringsFor(language: AppLanguage): AppStrings = when (language) {
@@ -266,7 +275,16 @@ fun stringsFor(language: AppLanguage): AppStrings = when (language) {
         notificationsSetting = "Notifications de messages",
         discoverableSetting = "Visible dans l'annuaire des discussions",
         setupGuideButton = "Guide Firebase, Backend & Compilation APK",
-        signOutButton = "Se déconnecter"
+        signOutButton = "Se déconnecter",
+        aiKeySectionTitle = "Clé LTB AI (pour APK hors Google Play)",
+        aiKeyLabel = "Coller votre clé Google AI Studio (AIza...)",
+        aiKeyHint = "Restée privée sur votre téléphone : permet d'utiliser LTB AI dans cet APK sans erreur App Check.",
+        aiKeySavedMessage = "Clé LTB AI enregistrée ! Vous pouvez utiliser LTB AI.",
+        aiKeyActivateButton = "Activer avec ma clé (AIza...)",
+        aiKeyClearButton = "Effacer la clé",
+        aiActivateShort = "Activer",
+        groupNameRequiredError = "Entrez un nom de groupe ci-dessus",
+        selfNotesTitle = "Mes notes personnelles"
     )
 
     AppLanguage.SG -> AppStrings(
@@ -387,7 +405,16 @@ fun stringsFor(language: AppLanguage): AppStrings = when (language) {
         notificationsSetting = "Sango ti afini tënë",
         discoverableSetting = "Zia azo abâ iri ti mbi",
         setupGuideButton = "Lege ti Firebase, Backend & APK",
-        signOutButton = "Sigi"
+        signOutButton = "Sigi",
+        aiKeySectionTitle = "Clé LTB AI (ti téléphone ti mo)",
+        aiKeyLabel = "Zia clé Google AI Studio (AIza...)",
+        aiKeyHint = "Angbâ gï na téléphone ti mo : amû maboko na LTB AI ti sara kusala na APK so.",
+        aiKeySavedMessage = "Abata clé LTB AI awe!",
+        aiKeyActivateButton = "Zia clé LTB AI (AIza...)",
+        aiKeyClearButton = "Lungula clé",
+        aiActivateShort = "Zia clé",
+        groupNameRequiredError = "Sû iri ti bungbi na nduzu",
+        selfNotesTitle = "Ambeti ti mbi wani"
     )
 
     AppLanguage.PT -> AppStrings(
@@ -508,7 +535,16 @@ fun stringsFor(language: AppLanguage): AppStrings = when (language) {
         notificationsSetting = "Notificações de mensagens",
         discoverableSetting = "Visível no diretório de conversas",
         setupGuideButton = "Guia Firebase, Backend & APK",
-        signOutButton = "Terminar sessão"
+        signOutButton = "Terminar sessão",
+        aiKeySectionTitle = "Chave LTB AI (APK fora do Google Play)",
+        aiKeyLabel = "Cole a sua chave Google AI Studio (AIza...)",
+        aiKeyHint = "Guardada apenas no seu telemóvel para ativar o LTB AI neste APK.",
+        aiKeySavedMessage = "Chave LTB AI guardada!",
+        aiKeyActivateButton = "Ativar com a minha chave (AIza...)",
+        aiKeyClearButton = "Limpar chave",
+        aiActivateShort = "Ativar",
+        groupNameRequiredError = "Introduza o nome do grupo acima",
+        selfNotesTitle = "As minhas notas"
     )
 
     AppLanguage.EN -> AppStrings(
@@ -629,7 +665,16 @@ fun stringsFor(language: AppLanguage): AppStrings = when (language) {
         notificationsSetting = "Message notifications",
         discoverableSetting = "Visible in chat directory",
         setupGuideButton = "Firebase, Backend & APK Build Guide",
-        signOutButton = "Sign out"
+        signOutButton = "Sign out",
+        aiKeySectionTitle = "LTB AI Key (for sideloaded APKs)",
+        aiKeyLabel = "Paste your Google AI Studio key (AIza...)",
+        aiKeyHint = "Stored privately on this phone only so LTB AI works without Google Play App Check.",
+        aiKeySavedMessage = "LTB AI key saved!",
+        aiKeyActivateButton = "Activate with my key (AIza...)",
+        aiKeyClearButton = "Clear key",
+        aiActivateShort = "Activate",
+        groupNameRequiredError = "Enter a group name above",
+        selfNotesTitle = "My personal notes"
     )
 
     AppLanguage.ES -> AppStrings(
@@ -750,7 +795,16 @@ fun stringsFor(language: AppLanguage): AppStrings = when (language) {
         notificationsSetting = "Notificaciones de mensajes",
         discoverableSetting = "Visible en el directorio de chats",
         setupGuideButton = "Guía Firebase, Backend y APK",
-        signOutButton = "Cerrar sesión"
+        signOutButton = "Cerrar sesión",
+        aiKeySectionTitle = "Clave LTB AI (APK fuera de Google Play)",
+        aiKeyLabel = "Pega tu clave de Google AI Studio (AIza...)",
+        aiKeyHint = "Se guarda solo en tu teléfono para activar LTB AI en este APK.",
+        aiKeySavedMessage = "¡Clave LTB AI guardada!",
+        aiKeyActivateButton = "Activar con mi clave (AIza...)",
+        aiKeyClearButton = "Borrar clave",
+        aiActivateShort = "Activar",
+        groupNameRequiredError = "Escribe un nombre de grupo arriba",
+        selfNotesTitle = "Mis notas personales"
     )
 }
 

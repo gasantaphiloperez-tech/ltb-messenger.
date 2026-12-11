@@ -29,6 +29,7 @@ jobs:
           STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || 'ltbmessenger2026' }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'ltbmessenger2026' }}
           RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          LTB_AI_RELAY_URL: ${{ secrets.LTB_AI_RELAY_URL || vars.LTB_AI_RELAY_URL || '' }}
         run: |
           for z in *.zip; do
             if [ -f "$z" ]; then

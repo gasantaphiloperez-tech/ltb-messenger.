@@ -121,6 +121,18 @@ class MainAppViewModel(
         }
     }
 
+    fun setAiRelayUrl(url: String) {
+        viewModelScope.launch {
+            preferencesManager.setAiRelayUrl(url)
+        }
+    }
+
+    fun setAiApiKey(apiKey: String) {
+        viewModelScope.launch {
+            preferencesManager.setAiApiKey(apiKey)
+        }
+    }
+
     fun updateProfile(
         displayName: String,
         bio: String,
