@@ -19,6 +19,14 @@ data class UserAppPreferences(
     val aiApiKey: String = ""
 )
 
+fun normalizeGeminiApiKey(raw: String): String =
+    raw.trim().trim('"', '\'', '`', ' ')
+
+fun isValidGeminiApiKeyFormat(raw: String): Boolean {
+    val clean = normalizeGeminiApiKey(raw)
+    return (clean.startsWith("AQ.") || clean.startsWith("AIza")) && clean.length >= 20
+}
+
 class PreferencesManager(private val context: Context) {
     private object Keys {
         val LANGUAGE = stringPreferencesKey("preferred_language")
@@ -34,7 +42,7 @@ class PreferencesManager(private val context: Context) {
             themeMode = ThemeMode.fromKey(prefs[Keys.THEME_MODE]),
             notificationsEnabled = prefs[Keys.NOTIFICATIONS] ?: true,
             aiRelayUrl = prefs[Keys.AI_RELAY_URL].orEmpty(),
-            aiApiKey = prefs[Keys.AI_API_KEY].orEmpty()
+            aiApiKey = normalizeGeminiApiKey(prefs[Keys.AI_API_KEY].orEmpty())
         )
     }
 
@@ -56,7 +64,7 @@ class PreferencesManager(private val context: Context) {
     }
 
     suspend fun setAiApiKey(apiKey: String) {
-        val clean = apiKey.trim()
+        val clean = normalizeGeminiApiKey(apiKey)
         context.ltbDataStore.edit { it[Keys.AI_API_KEY] = clean }
     }
 }

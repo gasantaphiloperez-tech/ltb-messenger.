@@ -5,6 +5,8 @@ import android.util.Base64
 import android.util.Log
 import com.example.BuildConfig
 import com.example.core.AppLanguage
+import com.example.core.isValidGeminiApiKeyFormat
+import com.example.core.normalizeGeminiApiKey
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.handleFirestoreError
 import com.example.data.model.AiMessage
@@ -86,8 +88,8 @@ class AiRepository(
     }
 
     private fun resolveUserApiKey(): String? {
-        val candidate = userApiKeyProvider().trim()
-        return candidate.takeIf { it.startsWith("AIza") && it.length >= 20 }
+        val candidate = normalizeGeminiApiKey(userApiKeyProvider())
+        return candidate.takeIf { isValidGeminiApiKeyFormat(it) }
     }
 
     private fun resolveRelayUrl(): String? {
@@ -284,11 +286,11 @@ class AiRepository(
         val lower = raw.lowercase()
         return if ("app check" in lower || "token is invalid" in lower) {
             val hint = when (language) {
-                AppLanguage.FR -> "Appuyez sur « Activer avec ma clé » ci-dessous (ou Profil → Clé LTB AI) et collez votre clé Google AI Studio (AIza...)."
-                AppLanguage.EN -> "Tap \"Activate with my key\" below (or Profile → LTB AI Key) and paste your Google AI Studio key (AIza...)."
-                AppLanguage.ES -> "Toca \"Activar con mi clave\" abajo (o Perfil → Clave LTB AI) y pega tu clave (AIza...)."
-                AppLanguage.PT -> "Toque em \"Ativar com a minha chave\" abaixo (ou Perfil → Chave LTB AI) e cole a sua chave (AIza...)."
-                AppLanguage.SG -> "Pusu « Zia clé LTB AI » na gbe ni wala na yâ ti Profil na zia clé ti mo (AIza...)."
+                AppLanguage.FR -> "Appuyez sur « Activer avec ma clé » ci-dessous (ou Profil → Clé LTB AI) et collez votre clé Google AI Studio (AQ... / AIza...)."
+                AppLanguage.EN -> "Tap \"Activate with my key\" below (or Profile → LTB AI Key) and paste your Google AI Studio key (AQ... / AIza...)."
+                AppLanguage.ES -> "Toca \"Activar con mi clave\" abajo (o Perfil → Clave LTB AI) y pega tu clave (AQ... / AIza...)."
+                AppLanguage.PT -> "Toque em \"Ativar com a minha chave\" abaixo (ou Perfil → Chave LTB AI) e cole a sua chave (AQ... / AIza...)."
+                AppLanguage.SG -> "Pusu « Zia clé LTB AI » na gbe ni wala na yâ ti Profil na zia clé ti mo (AQ... / AIza...)."
             }
             Exception("$raw\n\n$hint", e)
         } else {

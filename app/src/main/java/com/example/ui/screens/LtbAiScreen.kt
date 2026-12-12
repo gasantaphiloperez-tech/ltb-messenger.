@@ -85,6 +85,8 @@ import androidx.compose.ui.unit.dp
 import com.example.core.AppLanguage
 import com.example.core.LocalAppLanguage
 import com.example.core.LocalAppStrings
+import com.example.core.isValidGeminiApiKeyFormat
+import com.example.core.normalizeGeminiApiKey
 import com.example.data.model.AiMessage
 import com.example.data.model.AiSearchDateFilter
 import com.example.data.model.AiSearchQuery
@@ -480,7 +482,8 @@ fun LtbAiScreen(
                                     val needsKeyActivation = !hasUserApiKey && (
                                         streamState.message.contains("app check", ignoreCase = true) ||
                                             streamState.message.contains("token is invalid", ignoreCase = true) ||
-                                            streamState.message.contains("AIza")
+                                            streamState.message.contains("AIza") ||
+                                            streamState.message.contains("AQ.")
                                         )
                                     Surface(
                                         shape = RoundedCornerShape(14.dp),
@@ -762,8 +765,8 @@ fun LtbAiScreen(
     }
 
     if (showApiKeyDialog) {
-        val trimmedKey = apiKeyDraft.trim()
-        val isValid = trimmedKey.startsWith("AIza") && trimmedKey.length >= 20
+        val trimmedKey = normalizeGeminiApiKey(apiKeyDraft)
+        val isValid = isValidGeminiApiKeyFormat(trimmedKey)
         AlertDialog(
             onDismissRequest = { showApiKeyDialog = false },
             title = { Text(strings.aiKeySectionTitle) },

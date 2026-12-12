@@ -65,6 +65,8 @@ import com.example.core.AppLanguage
 import com.example.core.LocalAppLanguage
 import com.example.core.LocalAppStrings
 import com.example.core.UserAppPreferences
+import com.example.core.isValidGeminiApiKeyFormat
+import com.example.core.normalizeGeminiApiKey
 import com.example.data.auth.signOutUser
 import com.example.data.model.PrivateUserProfile
 import com.example.data.model.PublicUserProfile
@@ -358,8 +360,8 @@ fun ProfileScreen(
                             .fillMaxWidth()
                             .testTag("profile_ai_key_input")
                     )
-                    val trimmedKey = aiKeyInput.trim()
-                    val isKeyValid = trimmedKey.isEmpty() || (trimmedKey.startsWith("AIza") && trimmedKey.length >= 20)
+                    val trimmedKey = normalizeGeminiApiKey(aiKeyInput)
+                    val isKeyValid = trimmedKey.isEmpty() || isValidGeminiApiKeyFormat(trimmedKey)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -462,7 +464,7 @@ fun SetupGuideScreen(onBack: () -> Unit) {
             GuideSection(
                 title = "2. Activation de LTB AI sur APK hors Google Play",
                 body = "• Dans AI Studio ou Google Play, LTB AI utilise Firebase AI Logic (Firebase.ai).\n" +
-                    "• Sur un APK installé manuellement depuis GitHub, il suffit de coller votre clé gratuite Google AI Studio (AIza...) dans Profil → Clé LTB AI. Elle reste stockée uniquement sur votre téléphone."
+                    "• Sur un APK installé manuellement depuis GitHub, il suffit de coller votre clé gratuite Google AI Studio (AQ... / AIza...) dans Profil → Clé LTB AI. Elle reste stockée uniquement sur votre téléphone."
             )
             GuideSection(
                 title = "3. Compilation d'un fichier APK installable",
