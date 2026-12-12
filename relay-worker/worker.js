@@ -5,7 +5,7 @@
 
 const DEFAULT_FIREBASE_PROJECT_ID = "gen-lang-client-0991277620";
 const GOOGLE_JWK_URL = "https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com";
-const ALLOWED_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite"];
+const ALLOWED_MODELS = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-4-hydrogen"];
 const ALLOWED_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 let cachedJwks = null;
@@ -61,6 +61,47 @@ export default {
       }
     }
 
+    const preferredModel = typeof env.GEMINI_MODEL === "string" && /^gemini-[a-z0-9._-]+$/i.test(env.GEMINI_MODEL.trim())
+      ? [env.GEMINI_MODEL.trim(), ...ALLOWED_MODELS.filter((m) => m !== env.GEMINI_MODEL.trim())]
+      : ALLOWED_MODELS;
+
+    let lastStatus = 502;
+    let lastMessage = "Upstream Gemini request failed.";
+
+    // 3a. Primary: Interactions API
+    const interactionsInput = imageBase64
+      ? [
+          { type: "image", mime_type: imageMimeType, data: imageBase64 },
+          { type: "text", text: prompt || "Analyze this image." }
+        ]
+      : prompt;
+
+    for (const model of preferredModel) {
+      const upstream = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": geminiKey
+        },
+        body: JSON.stringify({ model, input: interactionsInput })
+      });
+
+      const data = await upstream.json().catch(() => ({}));
+      if (upstream.ok) {
+        const text = extractInteractionsText(data);
+        if (text) {
+          return jsonResponse({ text, model }, 200);
+        }
+      } else {
+        lastStatus = upstream.status;
+        lastMessage = data?.error?.message || `Gemini Interactions HTTP ${upstream.status}`;
+        if (![400, 404, 429, 500, 503, 504].includes(upstream.status)) {
+          return jsonResponse({ error: lastMessage }, lastStatus >= 400 ? lastStatus : 502);
+        }
+      }
+    }
+
+    // 3b. Fallback: generateContent API
     const parts = [];
     if (imageBase64) {
       parts.push({
@@ -81,14 +122,6 @@ export default {
         maxOutputTokens: 2048
       }
     };
-
-    // 3. Call Gemini API with automatic fallback
-    const preferredModel = typeof env.GEMINI_MODEL === "string" && /^gemini-[a-z0-9._-]+$/i.test(env.GEMINI_MODEL.trim())
-      ? [env.GEMINI_MODEL.trim(), ...ALLOWED_MODELS.filter((m) => m !== env.GEMINI_MODEL.trim())]
-      : ALLOWED_MODELS;
-
-    let lastStatus = 502;
-    let lastMessage = "Upstream Gemini request failed.";
 
     for (const model of preferredModel) {
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
@@ -115,7 +148,7 @@ export default {
 
       lastStatus = upstream.status;
       lastMessage = data?.error?.message || `Gemini HTTP ${upstream.status}`;
-      if (![404, 429, 500, 503, 504].includes(upstream.status)) {
+      if (![400, 404, 429, 500, 503, 504].includes(upstream.status)) {
         break;
       }
     }
@@ -123,6 +156,32 @@ export default {
     return jsonResponse({ error: lastMessage }, lastStatus >= 400 ? lastStatus : 502);
   }
 };
+
+function extractInteractionsText(data) {
+  if (typeof data?.output_text === "string" && data.output_text.trim()) {
+    return data.output_text.trim();
+  }
+  if (Array.isArray(data?.outputs)) {
+    const out = data.outputs
+      .flatMap((o) => {
+        if (typeof o?.text === "string") return [o.text];
+        if (Array.isArray(o?.content)) return o.content.map((c) => c?.text || "");
+        return [];
+      })
+      .join("")
+      .trim();
+    if (out) return out;
+  }
+  if (Array.isArray(data?.steps)) {
+    const out = data.steps
+      .filter((s) => s?.role !== "user" && s?.type !== "user_input")
+      .flatMap((s) => (Array.isArray(s?.content) ? s.content.map((c) => c?.text || "") : [s?.text || ""]))
+      .join("")
+      .trim();
+    if (out) return out;
+  }
+  return "";
+}
 
 function jsonResponse(obj, status) {
   return new Response(JSON.stringify(obj), {

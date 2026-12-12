@@ -106,77 +106,134 @@ class AiRepository(
         prompt: String,
         attachedImage: Bitmap?
     ): String {
-        val partsArray = org.json.JSONArray().apply {
-            if (attachedImage != null) {
-                val jpegBytes = withContext(Dispatchers.Default) {
-                    val out = ByteArrayOutputStream()
-                    attachedImage.compress(Bitmap.CompressFormat.JPEG, 80, out)
-                    out.toByteArray()
-                }
-                put(JSONObject().apply {
-                    put("inlineData", JSONObject().apply {
-                        put("mimeType", "image/jpeg")
-                        put("data", Base64.encodeToString(jpegBytes, Base64.NO_WRAP))
-                    })
-                })
+        val safePrompt = prompt.take(16000).ifBlank { "Analyze the attached content." }
+        val base64Image = if (attachedImage != null) {
+            withContext(Dispatchers.Default) {
+                val out = ByteArrayOutputStream()
+                attachedImage.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
             }
-            if (prompt.isNotBlank()) {
-                put(JSONObject().apply { put("text", prompt.take(16000)) })
-            }
+        } else {
+            null
         }
 
-        val payload = JSONObject().apply {
-            put("contents", org.json.JSONArray().put(JSONObject().apply {
-                put("role", "user")
-                put("parts", partsArray)
-            }))
-            put("generationConfig", JSONObject().apply {
-                put("temperature", 0.7)
-                put("maxOutputTokens", 2048)
-            })
-        }.toString()
-
-        val models = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite")
+        val models = listOf(
+            "gemini-3.5-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-3.6-flash",
+            "gemini-4-hydrogen",
+            "gemini-3-flash-preview"
+        )
         var lastError = "LTB AI request failed."
 
         return withContext(Dispatchers.IO) {
+            // 1. Primary path: Google Interactions API (POST /v1beta/interactions)
+            val interactionsInput: Any = if (base64Image != null) {
+                org.json.JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("type", "image")
+                        put("mime_type", "image/jpeg")
+                        put("data", base64Image)
+                    })
+                    put(JSONObject().apply {
+                        put("type", "text")
+                        put("text", safePrompt)
+                    })
+                }
+            } else {
+                safePrompt
+            }
+
             for (model in models) {
+                val interactionPayload = JSONObject().apply {
+                    put("model", model)
+                    put("input", interactionsInput)
+                }.toString()
+
                 val request = Request.Builder()
-                    .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                    .url("https://generativelanguage.googleapis.com/v1beta/interactions")
                     .addHeader("Content-Type", "application/json")
                     .addHeader("x-goog-api-key", apiKey)
-                    .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .post(interactionPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .build()
 
                 relayClient.newCall(request).execute().use { response ->
                     val rawBody = response.body?.string().orEmpty()
                     val parsed = runCatching { JSONObject(rawBody) }.getOrNull()
                     if (response.isSuccessful) {
-                        val candidates = parsed?.optJSONArray("candidates")
-                        val parts = candidates?.optJSONObject(0)
-                            ?.optJSONObject("content")
-                            ?.optJSONArray("parts")
-                        val reply = buildString {
-                            if (parts != null) {
-                                for (i in 0 until parts.length()) {
-                                    append(parts.optJSONObject(i)?.optString("text").orEmpty())
-                                }
-                            }
-                        }.trim()
+                        val reply = extractInteractionsApiText(parsed)
                         if (reply.isNotBlank()) {
                             return@withContext reply
                         }
-                        throw IllegalStateException("LTB AI returned an empty response.")
-                    }
-
-                    val errMsg = parsed?.optJSONObject("error")?.optString("message").orEmpty()
-                        .ifBlank { "Gemini HTTP ${response.code}" }
-                    lastError = errMsg
-                    if (response.code !in setOf(404, 429, 500, 503, 504)) {
-                        throw IllegalStateException(errMsg)
+                        lastError = "LTB AI returned an empty response."
+                    } else {
+                        val errMsg = parsed?.optJSONObject("error")?.optString("message").orEmpty()
+                            .ifBlank { "Gemini Interactions HTTP ${response.code}" }
+                        lastError = errMsg
+                        if (isFatalAuthOrKeyError(response.code, errMsg)) {
+                            throw IllegalStateException(errMsg)
+                        }
+                        if (response.code !in setOf(400, 404, 429, 500, 503, 504)) {
+                            throw IllegalStateException(errMsg)
+                        }
                     }
                 }
             }
+
+            // 2. Secondary fallback: standard v1beta generateContent endpoint on active models
+            val partsArray = org.json.JSONArray().apply {
+                if (base64Image != null) {
+                    put(JSONObject().apply {
+                        put("inlineData", JSONObject().apply {
+                            put("mimeType", "image/jpeg")
+                            put("data", base64Image)
+                        })
+                    })
+                }
+                put(JSONObject().apply { put("text", safePrompt) })
+            }
+            val generatePayload = JSONObject().apply {
+                put("contents", org.json.JSONArray().put(JSONObject().apply {
+                    put("role", "user")
+                    put("parts", partsArray)
+                }))
+                put("generationConfig", JSONObject().apply {
+                    put("temperature", 0.7)
+                    put("maxOutputTokens", 2048)
+                })
+            }.toString()
+
+            for (model in models) {
+                val request = Request.Builder()
+                    .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                    .addHeader("Content-Type", "application/json")
+                    .addHeader("x-goog-api-key", apiKey)
+                    .post(generatePayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+
+                relayClient.newCall(request).execute().use { response ->
+                    val rawBody = response.body?.string().orEmpty()
+                    val parsed = runCatching { JSONObject(rawBody) }.getOrNull()
+                    if (response.isSuccessful) {
+                        val reply = extractGenerateContentText(parsed)
+                        if (reply.isNotBlank()) {
+                            return@withContext reply
+                        }
+                        lastError = "LTB AI returned an empty response."
+                    } else {
+                        val errMsg = parsed?.optJSONObject("error")?.optString("message").orEmpty()
+                            .ifBlank { "Gemini HTTP ${response.code}" }
+                        lastError = errMsg
+                        if (isFatalAuthOrKeyError(response.code, errMsg)) {
+                            throw IllegalStateException(errMsg)
+                        }
+                        if (response.code !in setOf(400, 404, 429, 500, 503, 504)) {
+                            throw IllegalStateException(errMsg)
+                        }
+                    }
+                }
+            }
+
             throw IllegalStateException(lastError)
         }
     }
@@ -633,6 +690,87 @@ class AiRepository(
     }
 
     companion object {
+        private fun isFatalAuthOrKeyError(statusCode: Int, message: String): Boolean {
+            if (statusCode in setOf(401, 403)) return true
+            val lower = message.lowercase()
+            return "api key not valid" in lower ||
+                "api_key_invalid" in lower ||
+                "invalid api key" in lower ||
+                "permission denied" in lower
+        }
+
+        internal fun extractGenerateContentText(parsed: JSONObject?): String {
+            val candidates = parsed?.optJSONArray("candidates") ?: return ""
+            val parts = candidates.optJSONObject(0)
+                ?.optJSONObject("content")
+                ?.optJSONArray("parts") ?: return ""
+            return buildString {
+                for (i in 0 until parts.length()) {
+                    append(parts.optJSONObject(i)?.optString("text").orEmpty())
+                }
+            }.trim()
+        }
+
+        internal fun extractInteractionsApiText(parsed: JSONObject?): String {
+            if (parsed == null) return ""
+
+            val topOutputText = parsed.optString("output_text").trim()
+            if (topOutputText.isNotBlank()) return topOutputText
+
+            val outputs = parsed.optJSONArray("outputs")
+            if (outputs != null) {
+                val fromOutputs = buildString {
+                    for (i in 0 until outputs.length()) {
+                        val item = outputs.optJSONObject(i) ?: continue
+                        val itemType = item.optString("type").lowercase()
+                        if (itemType.isBlank() || itemType == "text") {
+                            val txt = item.optString("text")
+                            if (txt.isNotBlank()) append(txt)
+                        }
+                        val nested = item.optJSONArray("content")
+                        if (nested != null) {
+                            for (j in 0 until nested.length()) {
+                                val block = nested.optJSONObject(j) ?: continue
+                                val bType = block.optString("type").lowercase()
+                                if (bType.isBlank() || bType == "text") {
+                                    append(block.optString("text"))
+                                }
+                            }
+                        }
+                    }
+                }.trim()
+                if (fromOutputs.isNotBlank()) return fromOutputs
+            }
+
+            val steps = parsed.optJSONArray("steps")
+            if (steps != null) {
+                val fromSteps = buildString {
+                    for (i in 0 until steps.length()) {
+                        val step = steps.optJSONObject(i) ?: continue
+                        val role = step.optString("role").lowercase()
+                        val stepType = step.optString("type").lowercase()
+                        if (role == "user" || stepType == "user_input") continue
+                        val contentArr = step.optJSONArray("content")
+                        if (contentArr != null) {
+                            for (j in 0 until contentArr.length()) {
+                                val block = contentArr.optJSONObject(j) ?: continue
+                                val bType = block.optString("type").lowercase()
+                                if (bType.isBlank() || bType == "text") {
+                                    append(block.optString("text"))
+                                }
+                            }
+                        } else {
+                            val directText = step.optString("text")
+                            if (directText.isNotBlank()) append(directText)
+                        }
+                    }
+                }.trim()
+                if (fromSteps.isNotBlank()) return fromSteps
+            }
+
+            return ""
+        }
+
         private fun normalizeForSearch(input: String): String {
             val decomposed = Normalizer.normalize(input, Normalizer.Form.NFD)
             return decomposed.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "").lowercase()

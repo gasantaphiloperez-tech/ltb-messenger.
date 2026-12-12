@@ -1,5 +1,7 @@
 package com.example
 
+import com.example.core.isValidGeminiApiKeyFormat
+import com.example.core.normalizeGeminiApiKey
 import com.example.data.model.AiMessage
 import com.example.data.model.AiSearchDateFilter
 import com.example.data.model.AiSearchQuery
@@ -10,6 +12,7 @@ import com.example.data.repository.AiRepository
 import com.example.tools.SmartCalculatorEngine
 import com.google.firebase.Timestamp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Date
@@ -96,5 +99,14 @@ class LtbCoreUnitTest {
         )
         assertEquals(1, byDocAllTime.size)
         assertEquals("m3", byDocAllTime.first().message.id)
+    }
+
+    @Test
+    fun apiKeyFormat_acceptsAqAndAizaKeysAndTrimsQuotes() {
+        assertTrue(isValidGeminiApiKeyFormat("AQ.Ab8RN6ExampleKey1234567890"))
+        assertTrue(isValidGeminiApiKeyFormat("  \"AIzaSyExampleKey1234567890abcd\" "))
+        assertEquals("AQ.Ab8RN6ExampleKey1234567890", normalizeGeminiApiKey(" 'AQ.Ab8RN6ExampleKey1234567890' "))
+        assertFalse(isValidGeminiApiKeyFormat("AQ.short"))
+        assertFalse(isValidGeminiApiKeyFormat("sk-invalid12345678901234567890"))
     }
 }
