@@ -20,7 +20,10 @@ data class UserAppPreferences(
 )
 
 fun normalizeGeminiApiKey(raw: String): String =
-    raw.trim().trim('"', '\'', '`', ' ')
+    raw.replace("\r", "")
+        .replace("\n", "")
+        .trim()
+        .trim('"', '\'', '`', ' ')
 
 fun isValidGeminiApiKeyFormat(raw: String): Boolean {
     val clean = normalizeGeminiApiKey(raw)

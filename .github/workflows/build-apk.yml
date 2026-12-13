@@ -13,11 +13,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -31,11 +31,14 @@ jobs:
           RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           LTB_AI_RELAY_URL: ${{ secrets.LTB_AI_RELAY_URL || vars.LTB_AI_RELAY_URL || '' }}
         run: |
-          for z in *.zip; do
-            if [ -f "$z" ]; then
-              unzip -o "$z"
-            fi
-          done
+          set -e
+          if [ ! -f settings.gradle.kts ]; then
+            for z in *.zip; do
+              if [ -f "$z" ]; then
+                unzip -o "$z"
+              fi
+            done
+          fi
           SETTINGS_FILE=$(find . -maxdepth 4 -name "settings.gradle.kts" | head -n 1)
           if [ -z "$SETTINGS_FILE" ]; then
             echo "ERREUR: Aucun projet Android trouve dans le depot."
@@ -44,20 +47,32 @@ jobs:
           PROJECT_DIR=$(dirname "$SETTINGS_FILE")
           echo "Projet trouve dans : $PROJECT_DIR"
           cd "$PROJECT_DIR"
+
+          if [ ! -f app/google-services.json ] && [ -f app/Google-service.json ]; then
+            cp app/Google-service.json app/google-services.json
+          fi
+          if [ ! -f app/google-services.json ]; then
+            echo "ERREUR: app/google-services.json manquant. Re-exportez le ZIP depuis AI Studio ou ajoutez app/google-services.json."
+            exit 1
+          fi
+
           if [ ! -f my-upload-key.jks ]; then
             if [ -n "$RELEASE_KEYSTORE_B64" ]; then
-              echo "$RELEASE_KEYSTORE_B64" | base64 -d > my-upload-key.jks
+              printf '%s' "$RELEASE_KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > my-upload-key.jks
             else
               keytool -genkeypair -v -keystore my-upload-key.jks -storepass "$STORE_PASSWORD" -alias upload -keypass "$KEY_PASSWORD" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=LTB Messenger,O=LTB,C=CF"
             fi
           fi
           echo "=== EMPREINTE SHA-1 RELEASE POUR FIREBASE ==="
           keytool -list -v -keystore my-upload-key.jks -alias upload -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" | grep -E "SHA1:|SHA256:" || true
-          if [ ! -f app/google-services.json ]; then
-            echo "ERREUR: app/google-services.json manquant. Re-exportez le ZIP depuis AI Studio ou ajoutez app/google-services.json."
-            exit 1
+
+          if [ -n "${ANDROID_HOME:-}" ]; then
+            mkdir -p "$ANDROID_HOME/licenses"
+            grep -q "24333f8a63b6825ea9c5514f83c2829b004d1fee" "$ANDROID_HOME/licenses/android-sdk-license" 2>/dev/null || printf '\n24333f8a63b6825ea9c5514f83c2829b004d1fee' >> "$ANDROID_HOME/licenses/android-sdk-license"
+            grep -q "84831b9409646a918e30573bab4c9c91346d8abd" "$ANDROID_HOME/licenses/android-sdk-preview-license" 2>/dev/null || printf '\n84831b9409646a918e30573bab4c9c91346d8abd' >> "$ANDROID_HOME/licenses/android-sdk-preview-license"
           fi
-          gradle :app:assembleRelease --no-daemon --no-build-cache
+
+          gradle :app:assembleRelease --no-daemon --no-build-cache --no-configuration-cache -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
 
       - name: Upload Release APK artifact
         uses: actions/upload-artifact@v4

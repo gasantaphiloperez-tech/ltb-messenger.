@@ -54,6 +54,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.text.Normalizer
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 private const val TAG = "AiRepository"
@@ -81,11 +82,13 @@ class AiRepository(
 ) {
     private val relayClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .writeTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
             .build()
     }
+
+    private val discoveredModelsCache = ConcurrentHashMap<String, List<String>>()
 
     private fun resolveUserApiKey(): String? {
         val candidate = normalizeGeminiApiKey(userApiKeyProvider())
@@ -99,6 +102,81 @@ class AiRepository(
         } else {
             null
         }
+    }
+
+    private fun discoverFlashModels(apiKey: String): List<String> {
+        val defaultOrder = listOf(
+            "gemini-3.5-flash",
+            "gemini-3.8-flash",
+            "gemini-3.6-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-3-flash-preview",
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite"
+        )
+        discoveredModelsCache[apiKey]?.let { return it }
+
+        val discovered = runCatching {
+            val request = Request.Builder()
+                .url("https://generativelanguage.googleapis.com/v1beta/models")
+                .addHeader("x-goog-api-key", apiKey)
+                .get()
+                .build()
+            relayClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@use emptyList<String>()
+                val body = response.body?.string().orEmpty()
+                val arr = JSONObject(body).optJSONArray("models") ?: return@use emptyList<String>()
+                val list = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val rawName = obj.optString("name").removePrefix("models/").trim()
+                    if (!rawName.startsWith("gemini-")) continue
+                    val lower = rawName.lowercase()
+                    if ("embedding" in lower || "tts" in lower || "live" in lower || "image" in lower || "audio" in lower) {
+                        continue
+                    }
+                    val methods = obj.optJSONArray("supportedGenerationMethods")
+                    var supportsGenerate = false
+                    if (methods != null) {
+                        for (j in 0 until methods.length()) {
+                            if (methods.optString(j) == "generateContent") {
+                                supportsGenerate = true
+                                break
+                            }
+                        }
+                    }
+                    if (supportsGenerate && "flash" in lower) {
+                        list.add(rawName)
+                    }
+                }
+                list
+            }
+        }.getOrDefault(emptyList())
+
+        val preferred = listOf(
+            "gemini-3.8-flash",
+            "gemini-3.6-flash",
+            "gemini-3.5-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-3-flash-preview",
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite"
+        )
+        val merged = if (discovered.isNotEmpty()) {
+            val sortedDiscovered = discovered.sortedWith(
+                compareBy<String> { name ->
+                    val idx = preferred.indexOf(name)
+                    if (idx >= 0) idx else Int.MAX_VALUE
+                }.thenByDescending { it }
+            )
+            (sortedDiscovered + defaultOrder).distinct()
+        } else {
+            defaultOrder
+        }
+        if (discovered.isNotEmpty()) {
+            discoveredModelsCache[apiKey] = merged
+        }
+        return merged
     }
 
     private suspend fun callDirectGeminiApi(
@@ -117,16 +195,10 @@ class AiRepository(
             null
         }
 
-        val models = listOf(
-            "gemini-3.5-flash",
-            "gemini-3.5-flash-lite",
-            "gemini-3.6-flash",
-            "gemini-4-hydrogen",
-            "gemini-3-flash-preview"
-        )
-        var lastError = "LTB AI request failed."
-
         return withContext(Dispatchers.IO) {
+            val models = discoverFlashModels(apiKey)
+            var lastError = "LTB AI request failed."
+
             // 1. Primary path: Google Interactions API (POST /v1beta/interactions)
             val interactionsInput: Any = if (base64Image != null) {
                 org.json.JSONArray().apply {
@@ -144,7 +216,7 @@ class AiRepository(
                 safePrompt
             }
 
-            for (model in models) {
+            for (model in models.take(4)) {
                 val interactionPayload = JSONObject().apply {
                     put("model", model)
                     put("input", interactionsInput)
@@ -157,30 +229,50 @@ class AiRepository(
                     .post(interactionPayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .build()
 
-                relayClient.newCall(request).execute().use { response ->
-                    val rawBody = response.body?.string().orEmpty()
-                    val parsed = runCatching { JSONObject(rawBody) }.getOrNull()
-                    if (response.isSuccessful) {
-                        val reply = extractInteractionsApiText(parsed)
-                        if (reply.isNotBlank()) {
-                            return@withContext reply
-                        }
-                        lastError = "LTB AI returned an empty response."
-                    } else {
-                        val errMsg = parsed?.optJSONObject("error")?.optString("message").orEmpty()
-                            .ifBlank { "Gemini Interactions HTTP ${response.code}" }
-                        lastError = errMsg
-                        if (isFatalAuthOrKeyError(response.code, errMsg)) {
-                            throw IllegalStateException(errMsg)
-                        }
-                        if (response.code !in setOf(400, 404, 429, 500, 503, 504)) {
-                            throw IllegalStateException(errMsg)
+                runCatching {
+                    relayClient.newCall(request).execute().use { response ->
+                        val rawBody = response.body?.string().orEmpty()
+                        val parsed = runCatching { JSONObject(rawBody) }.getOrNull()
+                        if (response.isSuccessful) {
+                            var currentParsed = parsed
+                            var reply = extractInteractionsApiText(currentParsed)
+                            val interactionId = currentParsed?.optString("id").orEmpty()
+                            var status = currentParsed?.optString("status").orEmpty().lowercase()
+                            var pollCount = 0
+                            while (reply.isBlank() && status == "in_progress" && interactionId.isNotBlank() && pollCount < 3) {
+                                Thread.sleep(1200L)
+                                pollCount++
+                                val pollReq = Request.Builder()
+                                    .url("https://generativelanguage.googleapis.com/v1beta/interactions/$interactionId")
+                                    .addHeader("x-goog-api-key", apiKey)
+                                    .get()
+                                    .build()
+                                relayClient.newCall(pollReq).execute().use { pollResp ->
+                                    if (pollResp.isSuccessful) {
+                                        currentParsed = runCatching { JSONObject(pollResp.body?.string().orEmpty()) }.getOrNull()
+                                        status = currentParsed?.optString("status").orEmpty().lowercase()
+                                        reply = extractInteractionsApiText(currentParsed)
+                                    } else {
+                                        status = "failed"
+                                    }
+                                }
+                            }
+                            if (reply.isNotBlank()) {
+                                return@withContext reply
+                            }
+                            lastError = "LTB AI returned an empty response."
+                        } else {
+                            lastError = parsed?.optJSONObject("error")?.optString("message").orEmpty()
+                                .ifBlank { "Gemini Interactions HTTP ${response.code}" }
                         }
                     }
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    lastError = err.localizedMessage ?: err.message ?: lastError
                 }
             }
 
-            // 2. Secondary fallback: standard v1beta generateContent endpoint on active models
+            // 2. Secondary fallback: standard v1beta generateContent endpoint
             val partsArray = org.json.JSONArray().apply {
                 if (base64Image != null) {
                     put(JSONObject().apply {
@@ -211,26 +303,68 @@ class AiRepository(
                     .post(generatePayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
                     .build()
 
-                relayClient.newCall(request).execute().use { response ->
-                    val rawBody = response.body?.string().orEmpty()
-                    val parsed = runCatching { JSONObject(rawBody) }.getOrNull()
-                    if (response.isSuccessful) {
-                        val reply = extractGenerateContentText(parsed)
-                        if (reply.isNotBlank()) {
-                            return@withContext reply
-                        }
-                        lastError = "LTB AI returned an empty response."
-                    } else {
-                        val errMsg = parsed?.optJSONObject("error")?.optString("message").orEmpty()
-                            .ifBlank { "Gemini HTTP ${response.code}" }
-                        lastError = errMsg
-                        if (isFatalAuthOrKeyError(response.code, errMsg)) {
-                            throw IllegalStateException(errMsg)
-                        }
-                        if (response.code !in setOf(400, 404, 429, 500, 503, 504)) {
-                            throw IllegalStateException(errMsg)
+                var stopRetrying = false
+                runCatching {
+                    relayClient.newCall(request).execute().use { response ->
+                        val rawBody = response.body?.string().orEmpty()
+                        val parsed = runCatching { JSONObject(rawBody) }.getOrNull()
+                        if (response.isSuccessful) {
+                            val reply = extractGenerateContentText(parsed)
+                            if (reply.isNotBlank()) {
+                                return@withContext reply
+                            }
+                            lastError = "LTB AI returned an empty response."
+                        } else {
+                            val errMsg = parsed?.optJSONObject("error")?.optString("message").orEmpty()
+                                .ifBlank { "Gemini HTTP ${response.code}" }
+                            lastError = errMsg
+                            if (response.code == 401 || isExplicitInvalidKeyMessage(errMsg)) {
+                                stopRetrying = true
+                            }
                         }
                     }
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    lastError = err.localizedMessage ?: err.message ?: lastError
+                }
+                if (stopRetrying) break
+            }
+
+            // 3. Tertiary fallback: Vertex AI Express Mode endpoint (for AQ. Express keys)
+            val expressModels = listOf(
+                "gemini-3.5-flash",
+                "gemini-3.8-flash",
+                "gemini-3.6-flash",
+                "gemini-2.5-flash",
+                "gemini-2.5-flash-lite"
+            )
+            for (model in expressModels) {
+                val request = Request.Builder()
+                    .url("https://aiplatform.googleapis.com/v1/publishers/google/models/$model:generateContent")
+                    .addHeader("Content-Type", "application/json")
+                    .addHeader("x-goog-api-key", apiKey)
+                    .post(generatePayload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+
+                runCatching {
+                    relayClient.newCall(request).execute().use { response ->
+                        val rawBody = response.body?.string().orEmpty()
+                        val parsed = runCatching { JSONObject(rawBody) }.getOrNull()
+                        if (response.isSuccessful) {
+                            val reply = extractGenerateContentText(parsed)
+                            if (reply.isNotBlank()) {
+                                return@withContext reply
+                            }
+                        } else {
+                            val errMsg = parsed?.optJSONObject("error")?.optString("message").orEmpty()
+                            if (errMsg.isNotBlank()) {
+                                lastError = errMsg
+                            }
+                        }
+                    }
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    lastError = err.localizedMessage ?: err.message ?: lastError
                 }
             }
 
@@ -690,13 +824,11 @@ class AiRepository(
     }
 
     companion object {
-        private fun isFatalAuthOrKeyError(statusCode: Int, message: String): Boolean {
-            if (statusCode in setOf(401, 403)) return true
+        private fun isExplicitInvalidKeyMessage(message: String): Boolean {
             val lower = message.lowercase()
             return "api key not valid" in lower ||
                 "api_key_invalid" in lower ||
-                "invalid api key" in lower ||
-                "permission denied" in lower
+                "invalid api key" in lower
         }
 
         internal fun extractGenerateContentText(parsed: JSONObject?): String {
