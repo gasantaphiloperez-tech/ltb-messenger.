@@ -24,6 +24,7 @@ android {
     val ltbAiRelayUrl = (System.getenv("LTB_AI_RELAY_URL") ?: "")
       .trim()
       .replace("\"", "")
+      .ifBlank { "https://ltbrelayurl.gasantaphiloperez.workers.dev" }
     buildConfigField("String", "LTB_AI_RELAY_URL", "\"$ltbAiRelayUrl\"")
   }
 
