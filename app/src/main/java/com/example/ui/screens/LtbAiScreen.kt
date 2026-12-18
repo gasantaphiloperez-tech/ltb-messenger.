@@ -1,17 +1,23 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
+import android.speech.SpeechRecognizer
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,31 +26,53 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.ManageSearch
+import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -61,18 +89,23 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -82,6 +115,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.core.AppLanguage
 import com.example.core.LocalAppLanguage
 import com.example.core.LocalAppStrings
@@ -95,15 +129,30 @@ import com.example.data.model.AiSearchRoleFilter
 import com.example.data.model.AiSearchTypeFilter
 import com.example.data.model.AiSession
 import com.example.data.model.AiStreamState
+import com.example.data.model.AiStudyMode
+import com.example.data.model.SeasonalEffectMode
 import com.example.data.model.UiState
 import com.example.tools.DocumentGenerators
+import com.example.tools.VoiceConversationController
+import com.example.tools.extractNextSpeakableSentence
+import com.example.tools.stripMarkdownForSpeech
 import com.example.ui.components.HighlightedText
+import com.example.ui.components.LtbAiVoiceCallOverlay
 import com.example.ui.components.LtbBrandMark
 import com.example.ui.components.LtbPillBadge
+import com.example.ui.components.MessageActionsDialog
+import com.example.ui.components.SeasonalComposerBox
+import com.example.ui.components.VoiceCallPhase
+import com.example.ui.components.copyTextToClipboard
+import com.example.ui.components.readClipboardText
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+private enum class PendingAiAudioAction { DICTATE, VOICE_CALL }
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun LtbAiScreen(
     sessionsState: UiState<List<AiSession>>,
@@ -133,11 +182,26 @@ fun LtbAiScreen(
     onSearchDateFilterChange: (AiSearchDateFilter) -> Unit,
     onOpenTool: (AppToolRoute) -> Unit,
     hasUserApiKey: Boolean = false,
-    onSaveAiApiKey: (String) -> Unit = {}
+    onSaveAiApiKey: (String) -> Unit = {},
+    studyMode: AiStudyMode = AiStudyMode.COACH,
+    onStudyModeChange: (AiStudyMode) -> Unit = {},
+    seasonalEffectMode: SeasonalEffectMode = SeasonalEffectMode.AUTO,
+    onDeleteMessage: (AiMessage) -> Unit = {},
+    onCancelTurn: () -> Unit = {},
+    onSendVoicePrompt: (prompt: String, language: AppLanguage) -> Unit = { p, l ->
+        onSendPrompt(p, l, "none", null, null, null)
+    }
 ) {
+    val activeSeason = remember(seasonalEffectMode) { seasonalEffectMode.resolve() }
     val strings = LocalAppStrings.current
     val language = LocalAppLanguage.current
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+
+    val currentStrings by rememberUpdatedState(strings)
+    val currentLanguage by rememberUpdatedState(language)
+    val currentOnSendPrompt by rememberUpdatedState(onSendPrompt)
+    val currentOnSendVoicePrompt by rememberUpdatedState(onSendVoicePrompt)
 
     var promptInput by remember { mutableStateOf("") }
     var attachedBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -149,9 +213,316 @@ fun LtbAiScreen(
     var showSearchPanel by remember(initialOpenSearch) { mutableStateOf(initialOpenSearch) }
     var showSessionsSheet by remember { mutableStateOf(false) }
     var showToolsDialog by remember { mutableStateOf(false) }
+    var showAttachDialog by remember { mutableStateOf(false) }
     var showApiKeyDialog by remember { mutableStateOf(false) }
     var apiKeyDraft by remember { mutableStateOf("") }
     var revealKeyDraft by remember { mutableStateOf(false) }
+    var selectedMessage by remember { mutableStateOf<AiMessage?>(null) }
+
+    // Voice conversation & TTS state
+    val voiceController = remember(context) { VoiceConversationController(context) }
+    var isDictating by remember { mutableStateOf(false) }
+    var isVoiceCallActive by remember { mutableStateOf(false) }
+    var voiceCallPhase by remember { mutableStateOf(VoiceCallPhase.IDLE) }
+    var voiceCallMuted by remember { mutableStateOf(false) }
+    var voiceCallRms by remember { mutableStateOf(0f) }
+    var voiceCallUserText by remember { mutableStateOf("") }
+    var voiceCallAiText by remember { mutableStateOf("") }
+    var voiceCallError by remember { mutableStateOf<String?>(null) }
+    var speakingMessageId by remember { mutableStateOf<String?>(null) }
+    var isTtsSpeaking by remember { mutableStateOf(false) }
+    var pendingAudioAction by remember { mutableStateOf<PendingAiAudioAction?>(null) }
+
+    // Monotonic tracking prevents speaking stale Success replies or reopening mic after hang-up
+    var awaitingVoiceTurnReply by remember { mutableStateOf(false) }
+    var voiceTurnStartedGenerating by remember { mutableStateOf(false) }
+    var consumedSpeechLen by remember { mutableStateOf(0) }
+    var queuedAnySpeechForTurn by remember { mutableStateOf(false) }
+    var activeCallSessionId by remember { mutableStateOf(0) }
+    var pendingCallResumeToken by remember { mutableStateOf<Int?>(null) }
+    var consecutiveNoMatch by remember { mutableStateOf(0) }
+
+    DisposableEffect(voiceController) {
+        voiceController.onSpeakingStateChanged = { speaking ->
+            isTtsSpeaking = speaking
+            if (!speaking) {
+                speakingMessageId = null
+            }
+        }
+        onDispose { voiceController.release() }
+    }
+
+    fun beginVoiceCallListening(sessionToken: Int) {
+        if (!isVoiceCallActive || voiceCallMuted || sessionToken != activeCallSessionId) return
+        voiceController.stopSpeaking()
+        speakingMessageId = null
+        voiceCallError = null
+        voiceCallPhase = VoiceCallPhase.LISTENING
+        voiceCallRms = 0f
+        voiceController.startListening(
+            language = currentLanguage,
+            onReady = {
+                if (isVoiceCallActive && sessionToken == activeCallSessionId) {
+                    voiceCallPhase = VoiceCallPhase.LISTENING
+                }
+            },
+            onRmsChanged = { rms ->
+                if (isVoiceCallActive && sessionToken == activeCallSessionId) {
+                    voiceCallRms = rms
+                }
+            },
+            onPartial = { partial ->
+                if (isVoiceCallActive && sessionToken == activeCallSessionId) {
+                    consecutiveNoMatch = 0
+                    voiceCallUserText = partial
+                }
+            },
+            onFinal = { spoken ->
+                if (!isVoiceCallActive || sessionToken != activeCallSessionId) return@startListening
+                consecutiveNoMatch = 0
+                voiceCallUserText = spoken
+                voiceCallAiText = ""
+                voiceCallRms = 0f
+                voiceCallPhase = VoiceCallPhase.THINKING
+                awaitingVoiceTurnReply = true
+                voiceTurnStartedGenerating = false
+                consumedSpeechLen = 0
+                queuedAnySpeechForTurn = false
+                pendingCallResumeToken = null
+                onClearHighlight()
+                currentOnSendVoicePrompt(spoken, currentLanguage)
+            },
+            onError = { code ->
+                if (!isVoiceCallActive || sessionToken != activeCallSessionId) return@startListening
+                voiceCallRms = 0f
+                if (voiceCallMuted) {
+                    voiceCallPhase = VoiceCallPhase.MUTED
+                } else if (
+                    (code == SpeechRecognizer.ERROR_NO_MATCH || code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) &&
+                    consecutiveNoMatch < 2
+                ) {
+                    consecutiveNoMatch++
+                    coroutineScope.launch {
+                        delay(400L)
+                        if (isVoiceCallActive && !voiceCallMuted && sessionToken == activeCallSessionId && voiceCallPhase == VoiceCallPhase.LISTENING) {
+                            beginVoiceCallListening(sessionToken)
+                        }
+                    }
+                } else if (code == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                    voiceCallError = currentStrings.voicePermissionRequired
+                    voiceCallPhase = VoiceCallPhase.ERROR
+                } else {
+                    voiceCallError = null
+                    voiceCallPhase = VoiceCallPhase.IDLE
+                }
+            }
+        )
+    }
+
+    fun startVoiceCall() {
+        if (!voiceController.isRecognitionAvailable()) {
+            Toast.makeText(context, currentStrings.voiceCallUnavailable, Toast.LENGTH_LONG).show()
+            return
+        }
+        isDictating = false
+        voiceController.warmUp(currentLanguage)
+        activeCallSessionId++
+        val token = activeCallSessionId
+        isVoiceCallActive = true
+        voiceCallMuted = false
+        voiceCallUserText = ""
+        voiceCallAiText = ""
+        voiceCallError = null
+        voiceCallRms = 0f
+        consecutiveNoMatch = 0
+        awaitingVoiceTurnReply = false
+        voiceTurnStartedGenerating = false
+        pendingCallResumeToken = null
+        beginVoiceCallListening(token)
+    }
+
+    fun endVoiceCall() {
+        activeCallSessionId++
+        isVoiceCallActive = false
+        voiceCallMuted = false
+        voiceCallPhase = VoiceCallPhase.IDLE
+        voiceCallRms = 0f
+        voiceCallError = null
+        awaitingVoiceTurnReply = false
+        voiceTurnStartedGenerating = false
+        pendingCallResumeToken = null
+        voiceController.cancelListening()
+        voiceController.stopSpeaking()
+        onCancelTurn()
+    }
+
+    fun startSingleVoiceMessage() {
+        if (!voiceController.isRecognitionAvailable()) {
+            Toast.makeText(context, currentStrings.voiceCallUnavailable, Toast.LENGTH_LONG).show()
+            return
+        }
+        voiceController.stopSpeaking()
+        speakingMessageId = null
+        voiceController.warmUp(currentLanguage)
+        isDictating = true
+        voiceController.startListening(
+            language = currentLanguage,
+            onPartial = { partial ->
+                if (isDictating) promptInput = partial
+            },
+            onFinal = { spoken ->
+                isDictating = false
+                promptInput = ""
+                attachedBitmap = null
+                attachedImageName = null
+                attachedDocName = null
+                attachedDocText = null
+                attachedDocType = "none"
+                awaitingVoiceTurnReply = true
+                voiceTurnStartedGenerating = false
+                consumedSpeechLen = 0
+                queuedAnySpeechForTurn = false
+                pendingCallResumeToken = null
+                onClearHighlight()
+                currentOnSendPrompt(spoken, currentLanguage, "none", null, null, null)
+            },
+            onError = { code ->
+                isDictating = false
+                val msg = if (code == SpeechRecognizer.ERROR_NO_MATCH || code == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                    currentStrings.voiceRecordTooShort
+                } else {
+                    currentStrings.voiceRecordError
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
+        )
+    }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val action = pendingAudioAction
+        pendingAudioAction = null
+        if (granted) {
+            when (action) {
+                PendingAiAudioAction.DICTATE -> startSingleVoiceMessage()
+                PendingAiAudioAction.VOICE_CALL -> startVoiceCall()
+                null -> Unit
+            }
+        } else {
+            Toast.makeText(context, currentStrings.voicePermissionRequired, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun requestAudioAndRun(action: PendingAiAudioAction) {
+        val granted = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            when (action) {
+                PendingAiAudioAction.DICTATE -> startSingleVoiceMessage()
+                PendingAiAudioAction.VOICE_CALL -> startVoiceCall()
+            }
+        } else {
+            pendingAudioAction = action
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    // Stream sentences directly into TTS for voice messages and hands-free voice call
+    LaunchedEffect(streamState, awaitingVoiceTurnReply) {
+        if (!awaitingVoiceTurnReply) return@LaunchedEffect
+        when (streamState) {
+            is AiStreamState.Loading -> {
+                voiceTurnStartedGenerating = true
+                if (isVoiceCallActive) voiceCallPhase = VoiceCallPhase.THINKING
+            }
+            is AiStreamState.Streaming -> {
+                voiceTurnStartedGenerating = true
+                if (isVoiceCallActive) voiceCallAiText = streamState.text
+                while (true) {
+                    val extracted = extractNextSpeakableSentence(streamState.text, consumedSpeechLen) ?: break
+                    val (sentence, nextCursor) = extracted
+                    consumedSpeechLen = nextCursor
+                    val shouldFlush = !queuedAnySpeechForTurn
+                    queuedAnySpeechForTurn = true
+                    if (isVoiceCallActive) voiceCallPhase = VoiceCallPhase.SPEAKING
+                    voiceController.speak(
+                        text = sentence,
+                        language = currentLanguage,
+                        flush = shouldFlush,
+                        alreadyCleaned = true
+                    )
+                }
+            }
+            is AiStreamState.Success -> {
+                if (!voiceTurnStartedGenerating) return@LaunchedEffect
+                awaitingVoiceTurnReply = false
+                voiceTurnStartedGenerating = false
+                val inCall = isVoiceCallActive
+                val token = activeCallSessionId
+                if (inCall) voiceCallAiText = streamState.text
+                val safeCursor = consumedSpeechLen.coerceIn(0, streamState.text.length)
+                val cleanedTail = stripMarkdownForSpeech(streamState.text.substring(safeCursor))
+                val scheduleResume: () -> Unit = {
+                    if (inCall && isVoiceCallActive && token == activeCallSessionId) {
+                        if (voiceCallMuted) {
+                            voiceCallPhase = VoiceCallPhase.MUTED
+                        } else {
+                            coroutineScope.launch {
+                                delay(420L)
+                                if (isVoiceCallActive && !voiceCallMuted && token == activeCallSessionId) {
+                                    beginVoiceCallListening(token)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (cleanedTail.isNotBlank()) {
+                    val shouldFlush = !queuedAnySpeechForTurn
+                    queuedAnySpeechForTurn = true
+                    if (inCall) voiceCallPhase = VoiceCallPhase.SPEAKING
+                    voiceController.speak(
+                        text = cleanedTail,
+                        language = currentLanguage,
+                        flush = shouldFlush,
+                        alreadyCleaned = true,
+                        onDone = scheduleResume
+                    )
+                } else if (queuedAnySpeechForTurn && inCall) {
+                    pendingCallResumeToken = token
+                } else {
+                    scheduleResume()
+                }
+            }
+            is AiStreamState.Error -> {
+                if (!voiceTurnStartedGenerating) return@LaunchedEffect
+                awaitingVoiceTurnReply = false
+                voiceTurnStartedGenerating = false
+                if (isVoiceCallActive) {
+                    voiceCallError = streamState.message
+                    voiceCallPhase = VoiceCallPhase.ERROR
+                }
+            }
+            AiStreamState.Idle -> Unit
+        }
+    }
+
+    LaunchedEffect(isTtsSpeaking, pendingCallResumeToken, isVoiceCallActive, voiceCallMuted, activeCallSessionId) {
+        val token = pendingCallResumeToken
+        if (!isTtsSpeaking && token != null && isVoiceCallActive && token == activeCallSessionId) {
+            pendingCallResumeToken = null
+            if (voiceCallMuted) {
+                voiceCallPhase = VoiceCallPhase.MUTED
+            } else {
+                delay(420L)
+                if (isVoiceCallActive && !voiceCallMuted && token == activeCallSessionId) {
+                    beginVoiceCallListening(token)
+                }
+            }
+        }
+    }
 
     val listState = rememberLazyListState()
 
@@ -196,13 +567,26 @@ fun LtbAiScreen(
         }
     }
 
-    // Auto-scroll on new messages, streaming, or errors
+    // Auto-scroll on new messages, streaming, or errors without fighting user scrolling
     LaunchedEffect(messages.size, streamState) {
         if (highlightedMessageId == null) {
             val hasTrailingStatus = streamState !is AiStreamState.Idle && streamState !is AiStreamState.Success
             val targetIdx = if (hasTrailingStatus) messages.size else (messages.size - 1).coerceAtLeast(0)
             if (messages.isNotEmpty() || hasTrailingStatus) {
-                listState.animateScrollToItem(targetIdx)
+                if (streamState is AiStreamState.Streaming) {
+                    val layoutInfo = listState.layoutInfo
+                    val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()
+                    if (lastVisible == null || lastVisible.index == targetIdx - 1) {
+                        listState.scrollToItem(targetIdx)
+                    } else if (lastVisible.index >= targetIdx) {
+                        val overflow = (lastVisible.offset + lastVisible.size) - layoutInfo.viewportEndOffset
+                        if (overflow in 1..400) {
+                            listState.scrollBy(overflow.toFloat())
+                        }
+                    }
+                } else {
+                    listState.animateScrollToItem(targetIdx)
+                }
             }
         }
     }
@@ -216,11 +600,15 @@ fun LtbAiScreen(
             // Header Bar
             Surface(
                 tonalElevation = 2.dp,
-                color = MaterialTheme.colorScheme.surface
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .windowInsetsPadding(
+                            WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top)
+                        )
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -289,6 +677,33 @@ fun LtbAiScreen(
             }
 
             if (!showSearchPanel) {
+                // Study Mode Selector
+                LazyRow(
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 0.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(AiStudyMode.entries) { mode ->
+                        val (label, icon) = when (mode) {
+                            AiStudyMode.FAST -> strings.aiModeFast to Icons.Filled.Bolt
+                            AiStudyMode.COACH -> strings.aiModeCoach to Icons.Filled.School
+                            AiStudyMode.DETAILED -> strings.aiModeDetailed to Icons.Filled.MenuBook
+                        }
+                        FilterChip(
+                            selected = studyMode == mode,
+                            onClick = { onStudyModeChange(mode) },
+                            label = { Text(label) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            modifier = Modifier.testTag("ai_mode_${mode.storageKey}")
+                        )
+                    }
+                }
+
                 // Quick Academic Prompts
                 val quickPrompts = listOf(
                     strings.aiPromptExplainLesson to "${strings.aiPromptExplainLesson}: ",
@@ -300,7 +715,7 @@ fun LtbAiScreen(
                 )
 
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 0.dp, bottom = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(quickPrompts) { (label, prefix) ->
@@ -408,10 +823,13 @@ fun LtbAiScreen(
                                                     )
                                                 } else Modifier
                                             )
-                                            .clickable(enabled = isHighlighted) { onClearHighlight() }
+                                            .combinedClickable(
+                                                onClick = { if (isHighlighted) onClearHighlight() },
+                                                onLongClick = { selectedMessage = msg }
+                                            )
                                             .testTag("ai_msg_${msg.id}")
                                     ) {
-                                        Column(modifier = Modifier.padding(12.dp)) {
+                                        Column(modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = if (isUser) 12.dp else 4.dp)) {
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -432,6 +850,63 @@ fun LtbAiScreen(
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
+                                            if (!isUser && msg.text.isNotBlank()) {
+                                                val isSpeakingMsg = speakingMessageId == msg.id
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    IconButton(
+                                                        onClick = {
+                                                            copyTextToClipboard(context, msg.text)
+                                                            Toast.makeText(context, strings.copiedMessage, Toast.LENGTH_SHORT).show()
+                                                        },
+                                                        modifier = Modifier.testTag("ai_msg_copy_${msg.id}")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.ContentCopy,
+                                                            contentDescription = strings.copyAction,
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                    IconButton(
+                                                        onClick = {
+                                                            if (isSpeakingMsg) {
+                                                                voiceController.stopSpeaking()
+                                                                speakingMessageId = null
+                                                            } else {
+                                                                speakingMessageId = msg.id
+                                                                voiceController.speak(msg.text, language, flush = true)
+                                                            }
+                                                        },
+                                                        modifier = Modifier.testTag("ai_msg_listen_${msg.id}")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = if (isSpeakingMsg) Icons.Filled.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+                                                            contentDescription = if (isSpeakingMsg) strings.stopListeningAction else strings.listenAction,
+                                                            tint = if (isSpeakingMsg) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                    IconButton(
+                                                        onClick = {
+                                                            if (isSpeakingMsg) {
+                                                                voiceController.stopSpeaking()
+                                                                speakingMessageId = null
+                                                            }
+                                                            onDeleteMessage(msg)
+                                                        },
+                                                        modifier = Modifier.testTag("ai_msg_delete_${msg.id}")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.DeleteOutline,
+                                                            contentDescription = strings.deleteAction,
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -558,77 +1033,137 @@ fun LtbAiScreen(
                     }
                 }
 
-                // Input Bar
-                Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                // Input Bar with seasonal European ambient animation
+                val isBusy = streamState is AiStreamState.Loading || streamState is AiStreamState.Streaming
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                ) {
+                    SeasonalComposerBox(
+                        season = activeSeason,
+                        isActive = promptInput.isNotBlank() || isBusy || isDictating,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        IconButton(
-                            onClick = {
-                                imagePickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
-                            modifier = Modifier.testTag("ai_attach_image_btn")
-                        ) {
-                            Icon(Icons.Filled.Image, contentDescription = strings.aiAttachImage)
-                        }
-                        IconButton(
-                            onClick = {
-                                docPickerLauncher.launch(
-                                    arrayOf(
-                                        "application/pdf",
-                                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                        "text/plain"
-                                    )
-                                )
-                            },
-                            modifier = Modifier.testTag("ai_attach_doc_btn")
-                        ) {
-                            Icon(Icons.Filled.Description, contentDescription = strings.aiAttachPdfDoc)
-                        }
-                        OutlinedTextField(
-                            value = promptInput,
-                            onValueChange = { promptInput = it },
-                            placeholder = { Text(strings.aiAskPlaceholder) },
-                            maxLines = 4,
-                            shape = RoundedCornerShape(22.dp),
+                        Row(
                             modifier = Modifier
-                                .weight(1f)
-                                .testTag("ai_prompt_input")
-                        )
-                        val isBusy = streamState is AiStreamState.Loading || streamState is AiStreamState.Streaming
-                        IconButton(
-                            onClick = {
-                                val textToSend = promptInput
-                                val bmpToSend = attachedBitmap
-                                val docText = attachedDocText
-                                val docName = attachedDocName ?: attachedImageName
-                                val docType = attachedDocType
-                                promptInput = ""
-                                attachedBitmap = null
-                                attachedImageName = null
-                                attachedDocName = null
-                                attachedDocText = null
-                                attachedDocType = "none"
-                                onClearHighlight()
-                                onSendPrompt(textToSend, language, docType, docName, bmpToSend, docText)
-                            },
-                            enabled = !isBusy && (promptInput.isNotBlank() || attachedBitmap != null || !attachedDocText.isNullOrBlank()),
-                            modifier = Modifier.testTag("ai_send_btn")
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (isBusy) {
-                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                            } else {
+                            IconButton(
+                                onClick = { showAttachDialog = true },
+                                modifier = Modifier.testTag("ai_attach_btn")
+                            ) {
+                                Icon(Icons.Filled.AttachFile, contentDescription = strings.attachMenuTitle)
+                            }
+                            OutlinedTextField(
+                                value = promptInput,
+                                onValueChange = { promptInput = it },
+                                placeholder = {
+                                    Text(
+                                        text = if (isDictating) strings.voiceListeningHint else strings.aiAskPlaceholder,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                maxLines = 4,
+                                shape = RoundedCornerShape(22.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = Color.Transparent,
+                                    unfocusedContainerColor = Color.Transparent,
+                                    disabledContainerColor = Color.Transparent,
+                                    focusedBorderColor = Color.Transparent,
+                                    unfocusedBorderColor = Color.Transparent,
+                                    disabledBorderColor = Color.Transparent
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("ai_prompt_input")
+                            )
+                            IconButton(
+                                onClick = {
+                                    if (isDictating) {
+                                        isDictating = false
+                                        voiceController.stopListening()
+                                    } else {
+                                        requestAudioAndRun(PendingAiAudioAction.DICTATE)
+                                    }
+                                },
+                                enabled = !isBusy,
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isDictating) MaterialTheme.colorScheme.errorContainer
+                                        else Color.Transparent
+                                    )
+                                    .testTag("ai_voice_input_btn")
+                            ) {
                                 Icon(
-                                    Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = strings.aiTitle,
-                                    tint = MaterialTheme.colorScheme.primary
+                                    imageVector = if (isDictating) Icons.Filled.Stop else Icons.Filled.Mic,
+                                    contentDescription = if (isDictating) strings.voiceTapToStop else strings.voiceMessageAction,
+                                    tint = if (isDictating) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
                                 )
+                            }
+                            val hasContentToSend = promptInput.isNotBlank() || attachedBitmap != null || !attachedDocText.isNullOrBlank()
+                            if (hasContentToSend || isBusy) {
+                                IconButton(
+                                    onClick = {
+                                        if (isDictating) {
+                                            isDictating = false
+                                            voiceController.cancelListening()
+                                        }
+                                        awaitingVoiceTurnReply = false
+                                        voiceTurnStartedGenerating = false
+                                        val textToSend = promptInput
+                                        val bmpToSend = attachedBitmap
+                                        val docText = attachedDocText
+                                        val docName = attachedDocName ?: attachedImageName
+                                        val docType = attachedDocType
+                                        promptInput = ""
+                                        attachedBitmap = null
+                                        attachedImageName = null
+                                        attachedDocName = null
+                                        attachedDocText = null
+                                        attachedDocType = "none"
+                                        onClearHighlight()
+                                        onSendPrompt(textToSend, language, docType, docName, bmpToSend, docText)
+                                    },
+                                    enabled = !isBusy && hasContentToSend,
+                                    modifier = Modifier.testTag("ai_send_btn")
+                                ) {
+                                    if (isBusy) {
+                                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(
+                                            Icons.AutoMirrored.Filled.Send,
+                                            contentDescription = strings.aiTitle,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = { requestAudioAndRun(PendingAiAudioAction.VOICE_CALL) },
+                                    modifier = Modifier.testTag("ai_voice_call_btn")
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(MaterialTheme.colorScheme.primary)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.GraphicEq,
+                                            contentDescription = strings.voiceCallTitle,
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -812,6 +1347,200 @@ fun LtbAiScreen(
                     Text(strings.cancelAction)
                 }
             }
+        )
+    }
+
+    if (showAttachDialog) {
+        AlertDialog(
+            onDismissRequest = { showAttachDialog = false },
+            title = { Text(strings.attachMenuTitle) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            showAttachDialog = false
+                            val pasted = readClipboardText(context)
+                            if (pasted != null) {
+                                promptInput = if (promptInput.isBlank()) pasted else "$promptInput$pasted"
+                            } else {
+                                Toast.makeText(context, strings.clipboardEmpty, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("ai_paste_btn")
+                    ) {
+                        Icon(Icons.Filled.ContentPaste, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(strings.pasteAction)
+                    }
+                    Button(
+                        onClick = {
+                            showAttachDialog = false
+                            imagePickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("ai_attach_image_btn")
+                    ) {
+                        Icon(Icons.Filled.Image, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(strings.aiAttachImage)
+                    }
+                    Button(
+                        onClick = {
+                            showAttachDialog = false
+                            docPickerLauncher.launch(
+                                arrayOf(
+                                    "application/pdf",
+                                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                    "text/plain"
+                                )
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("ai_attach_doc_btn")
+                    ) {
+                        Icon(Icons.Filled.Description, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(strings.aiAttachPdfDoc)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAttachDialog = false }) {
+                    Text(strings.cancelAction)
+                }
+            }
+        )
+    }
+
+    val targetMsg = selectedMessage
+    if (targetMsg != null) {
+        val hasText = targetMsg.text.isNotBlank()
+        val isSpeakingTarget = speakingMessageId == targetMsg.id
+        MessageActionsDialog(
+            title = strings.messageActionsTitle,
+            messageText = targetMsg.text,
+            selectTextHint = strings.selectTextHint,
+            isSpeaking = isSpeakingTarget,
+            copyLabel = strings.copyAction,
+            listenLabel = strings.listenAction,
+            stopListeningLabel = strings.stopListeningAction,
+            deleteForMeLabel = strings.deleteForMe,
+            deleteForEveryoneLabel = null,
+            cancelLabel = strings.cancelAction,
+            onCopy = if (hasText) {
+                {
+                    copyTextToClipboard(context, targetMsg.text)
+                    Toast.makeText(context, strings.copiedMessage, Toast.LENGTH_SHORT).show()
+                    selectedMessage = null
+                }
+            } else null,
+            onToggleListen = if (hasText) {
+                {
+                    if (isSpeakingTarget) {
+                        voiceController.stopSpeaking()
+                        speakingMessageId = null
+                    } else {
+                        speakingMessageId = targetMsg.id
+                        voiceController.speak(targetMsg.text, language, flush = true)
+                    }
+                    selectedMessage = null
+                }
+            } else null,
+            onDeleteForMe = {
+                if (isSpeakingTarget) {
+                    voiceController.stopSpeaking()
+                    speakingMessageId = null
+                }
+                onDeleteMessage(targetMsg)
+                selectedMessage = null
+            },
+            onDeleteForEveryone = null,
+            onDismiss = { selectedMessage = null }
+        )
+    }
+
+    if (isVoiceCallActive) {
+        val statusLabel = when (voiceCallPhase) {
+            VoiceCallPhase.LISTENING -> strings.voiceCallListening
+            VoiceCallPhase.THINKING -> strings.voiceCallThinking
+            VoiceCallPhase.SPEAKING -> strings.voiceCallSpeaking
+            VoiceCallPhase.MUTED -> strings.voiceCallMuted
+            VoiceCallPhase.IDLE -> strings.voiceCallTapToSpeak
+            VoiceCallPhase.ERROR -> strings.voiceCallTapToSpeak
+        }
+        val hintLabel = when (voiceCallPhase) {
+            VoiceCallPhase.SPEAKING, VoiceCallPhase.THINKING -> strings.voiceCallTapToInterrupt
+            VoiceCallPhase.LISTENING -> strings.voiceListeningHint
+            else -> ""
+        }
+        LtbAiVoiceCallOverlay(
+            phase = voiceCallPhase,
+            rmsDb = voiceCallRms,
+            isMuted = voiceCallMuted,
+            userTranscript = voiceCallUserText,
+            aiTranscript = voiceCallAiText,
+            errorMessage = voiceCallError,
+            title = strings.voiceCallTitle,
+            subtitle = strings.voiceCallSubtitle,
+            statusLabel = statusLabel,
+            hintLabel = hintLabel,
+            languageNote = if (language == AppLanguage.SG) strings.voiceCallSangoNote else null,
+            muteLabel = strings.voiceCallMute,
+            unmuteLabel = strings.voiceCallUnmute,
+            speakLabel = strings.voiceMessageAction,
+            interruptLabel = strings.voiceTapToStop,
+            endCallLabel = strings.voiceCallEnd,
+            onOrbTap = {
+                when (voiceCallPhase) {
+                    VoiceCallPhase.SPEAKING, VoiceCallPhase.THINKING -> {
+                        activeCallSessionId++
+                        awaitingVoiceTurnReply = false
+                        voiceTurnStartedGenerating = false
+                        pendingCallResumeToken = null
+                        voiceController.stopSpeaking()
+                        onCancelTurn()
+                        voiceCallMuted = false
+                        consecutiveNoMatch = 0
+                        beginVoiceCallListening(activeCallSessionId)
+                    }
+                    VoiceCallPhase.LISTENING -> {
+                        voiceController.stopListening()
+                    }
+                    VoiceCallPhase.MUTED, VoiceCallPhase.IDLE, VoiceCallPhase.ERROR -> {
+                        voiceCallMuted = false
+                        consecutiveNoMatch = 0
+                        activeCallSessionId++
+                        beginVoiceCallListening(activeCallSessionId)
+                    }
+                }
+            },
+            onToggleMute = {
+                if (voiceCallMuted) {
+                    voiceCallMuted = false
+                    if (voiceCallPhase == VoiceCallPhase.MUTED || voiceCallPhase == VoiceCallPhase.IDLE) {
+                        consecutiveNoMatch = 0
+                        activeCallSessionId++
+                        beginVoiceCallListening(activeCallSessionId)
+                    }
+                } else {
+                    voiceCallMuted = true
+                    voiceController.cancelListening()
+                    if (voiceCallPhase == VoiceCallPhase.LISTENING) {
+                        voiceCallPhase = VoiceCallPhase.MUTED
+                    }
+                }
+            },
+            onEndCall = ::endVoiceCall
         )
     }
 }

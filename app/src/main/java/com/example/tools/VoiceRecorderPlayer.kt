@@ -1,13 +1,25 @@
 package com.example.tools
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Base64
 import java.io.File
 
-class VoiceRecorderPlayer(private val context: Context) {
+sealed interface VoiceRecordResult {
+    data class Success(val base64: String, val durationMs: Long) : VoiceRecordResult
+    data object TooShort : VoiceRecordResult
+    data object TooLarge : VoiceRecordResult
+    data object Error : VoiceRecordResult
+}
+
+class VoiceRecorderPlayer(context: Context) {
+    private val appContext = context.applicationContext
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var recorder: MediaRecorder? = null
     private var player: MediaPlayer? = null
     private var currentOutputFile: File? = null
@@ -15,13 +27,14 @@ class VoiceRecorderPlayer(private val context: Context) {
 
     fun startRecording(): Boolean {
         return try {
+            stopPlayback()
             stopRecordingAndCancel()
-            val dir = File(context.filesDir, "voice_notes").apply { mkdirs() }
+            val dir = File(appContext.cacheDir, "voice_notes").apply { mkdirs() }
             val outFile = File(dir, "voice_${System.currentTimeMillis()}.m4a")
             currentOutputFile = outFile
 
             val mr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                MediaRecorder(context)
+                MediaRecorder(appContext)
             } else {
                 @Suppress("DEPRECATION")
                 MediaRecorder()
@@ -32,6 +45,7 @@ class VoiceRecorderPlayer(private val context: Context) {
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                 setAudioEncodingBitRate(24000)
                 setAudioSamplingRate(16000)
+                setMaxDuration(MAX_DURATION_MS)
                 setOutputFile(outFile.absolutePath)
                 prepare()
                 start()
@@ -45,50 +59,99 @@ class VoiceRecorderPlayer(private val context: Context) {
         }
     }
 
-    fun stopRecordingAndGetBase64(): Pair<String, Long>? {
-        val file = currentOutputFile ?: return null
-        val duration = (System.currentTimeMillis() - recordStartMs).coerceAtLeast(500L)
+    fun stopRecording(): VoiceRecordResult {
+        val file = currentOutputFile ?: return VoiceRecordResult.Error
+        val elapsed = System.currentTimeMillis() - recordStartMs
+        val activeRecorder = recorder
+        recorder = null
+        currentOutputFile = null
+
         return try {
-            recorder?.apply {
-                stop()
-                release()
+            if (activeRecorder == null) {
+                VoiceRecordResult.Error
+            } else if (elapsed < MIN_DURATION_MS) {
+                runCatching { activeRecorder.stop() }
+                runCatching { activeRecorder.release() }
+                VoiceRecordResult.TooShort
+            } else {
+                val stoppedCleanly = try {
+                    activeRecorder.stop()
+                    true
+                } catch (_: RuntimeException) {
+                    false
+                } finally {
+                    runCatching { activeRecorder.release() }
+                }
+                if (!stoppedCleanly || !file.exists() || file.length() == 0L) {
+                    VoiceRecordResult.TooShort
+                } else {
+                    val bytes = file.readBytes()
+                    if (bytes.size > MAX_AUDIO_BYTES) {
+                        VoiceRecordResult.TooLarge
+                    } else {
+                        val safeDuration = elapsed.coerceIn(MIN_DURATION_MS, MAX_DURATION_MS.toLong())
+                        VoiceRecordResult.Success(
+                            base64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
+                            durationMs = safeDuration
+                        )
+                    }
+                }
             }
-            recorder = null
-            if (!file.exists() || file.length() == 0L) return null
-            val bytes = file.readBytes()
-            if (bytes.size > 450_000) return null
-            Base64.encodeToString(bytes, Base64.NO_WRAP) to duration
         } catch (_: Exception) {
-            stopRecordingAndCancel()
-            null
+            runCatching { activeRecorder?.release() }
+            VoiceRecordResult.Error
+        } finally {
+            runCatching { file.delete() }
         }
     }
 
     fun stopRecordingAndCancel() {
-        try {
-            recorder?.release()
-        } catch (_: Exception) {
-        }
+        val activeRecorder = recorder
         recorder = null
-        currentOutputFile?.delete()
+        runCatching { activeRecorder?.stop() }
+        runCatching { activeRecorder?.reset() }
+        runCatching { activeRecorder?.release() }
+        currentOutputFile?.let { file -> runCatching { file.delete() } }
         currentOutputFile = null
     }
 
     fun playBase64Audio(
         messageId: String,
         base64Data: String,
-        onCompletion: () -> Unit
+        onCompletion: () -> Unit,
+        onError: () -> Unit = onCompletion
     ): Boolean {
         return try {
             stopPlayback()
+            if (base64Data.isBlank()) {
+                mainHandler.post(onError)
+                return false
+            }
             val bytes = Base64.decode(base64Data, Base64.DEFAULT)
-            val temp = File(context.cacheDir, "play_${messageId}.m4a")
+            if (bytes.isEmpty()) {
+                mainHandler.post(onError)
+                return false
+            }
+            val safeId = messageId.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(64).ifBlank { "note" }
+            val temp = File(appContext.cacheDir, "play_${safeId}.m4a")
+            if (temp.exists()) runCatching { temp.delete() }
             temp.writeBytes(bytes)
             val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
                 setDataSource(temp.absolutePath)
                 setOnCompletionListener {
                     stopPlayback()
-                    onCompletion()
+                    mainHandler.post(onCompletion)
+                }
+                setOnErrorListener { _, _, _ ->
+                    stopPlayback()
+                    mainHandler.post(onError)
+                    true
                 }
                 prepare()
                 start()
@@ -97,25 +160,31 @@ class VoiceRecorderPlayer(private val context: Context) {
             true
         } catch (_: Exception) {
             stopPlayback()
-            onCompletion()
+            mainHandler.post(onError)
             false
         }
     }
 
     fun stopPlayback() {
-        try {
-            player?.stop()
-        } catch (_: Exception) {
-        }
-        try {
-            player?.release()
-        } catch (_: Exception) {
-        }
+        val activePlayer = player
         player = null
+        runCatching {
+            if (activePlayer?.isPlaying == true) {
+                activePlayer.stop()
+            }
+        }
+        runCatching { activePlayer?.reset() }
+        runCatching { activePlayer?.release() }
     }
 
     fun releaseAll() {
         stopRecordingAndCancel()
         stopPlayback()
+    }
+
+    private companion object {
+        const val MIN_DURATION_MS = 500L
+        const val MAX_DURATION_MS = 180_000
+        const val MAX_AUDIO_BYTES = 450_000
     }
 }

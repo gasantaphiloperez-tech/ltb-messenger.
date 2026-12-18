@@ -12,10 +12,12 @@ import com.example.data.model.AiSearchRoleFilter
 import com.example.data.model.AiSearchTypeFilter
 import com.example.data.model.AiSession
 import com.example.data.model.AiStreamState
+import com.example.data.model.AiStudyMode
 import com.example.data.model.UiState
 import com.example.data.repository.AiRepository
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -74,6 +76,8 @@ class AiAssistantViewModel(
 
     private val _toolOutputState = MutableStateFlow<AiStreamState>(AiStreamState.Idle)
     val toolOutputState: StateFlow<AiStreamState> = _toolOutputState.asStateFlow()
+
+    private var activeTurnJob: Job? = null
 
     val currentSession: StateFlow<AiSession?> = combine(
         sessionsState,
@@ -148,6 +152,20 @@ class AiAssistantViewModel(
         }
     }
 
+    fun deleteMessage(message: AiMessage) {
+        viewModelScope.launch {
+            val session = currentSession.value?.takeIf { it.id == message.sessionId }
+                ?: (sessionsState.value as? UiState.Success)?.data?.firstOrNull { it.id == message.sessionId }
+                ?: return@launch
+            val remainingSnippet = allMessagesFlow.value
+                .filter { it.sessionId == session.id && it.id != message.id }
+                .lastOrNull()
+                ?.text
+                .orEmpty()
+            repository.deleteMessage(session, message.id, remainingSnippet)
+        }
+    }
+
     fun updateSearchKeywords(keywords: String) {
         _searchQuery.value = _searchQuery.value.copy(keywords = keywords)
     }
@@ -170,9 +188,12 @@ class AiAssistantViewModel(
         attachmentType: String = "none",
         attachmentName: String? = null,
         attachedImage: Bitmap? = null,
-        documentTextContext: String? = null
+        documentTextContext: String? = null,
+        studyMode: AiStudyMode = AiStudyMode.COACH,
+        learnerLevel: String? = null
     ) {
-        viewModelScope.launch {
+        activeTurnJob?.cancel()
+        activeTurnJob = viewModelScope.launch {
             var session = currentSession.value
             if (session == null) {
                 val createdId = repository.createSession(
@@ -193,6 +214,8 @@ class AiAssistantViewModel(
                 historyMessages = history,
                 userPrompt = prompt,
                 language = language,
+                studyMode = studyMode,
+                learnerLevel = learnerLevel,
                 attachmentType = attachmentType,
                 attachmentName = attachmentName,
                 attachedImage = attachedImage,
@@ -230,6 +253,15 @@ class AiAssistantViewModel(
 
     fun resetToolOutput() {
         _toolOutputState.value = AiStreamState.Idle
+    }
+
+    fun cancelActiveTurn() {
+        activeTurnJob?.cancel()
+        activeTurnJob = null
+        val current = _streamState.value
+        if (current is AiStreamState.Loading || current is AiStreamState.Streaming) {
+            _streamState.value = AiStreamState.Idle
+        }
     }
 
     fun clearStreamError() {

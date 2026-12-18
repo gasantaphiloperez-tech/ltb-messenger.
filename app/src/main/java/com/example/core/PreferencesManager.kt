@@ -5,6 +5,8 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.data.model.AiStudyMode
+import com.example.data.model.SeasonalEffectMode
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -16,7 +18,10 @@ data class UserAppPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val notificationsEnabled: Boolean = true,
     val aiRelayUrl: String = "",
-    val aiApiKey: String = ""
+    val aiApiKey: String = "",
+    val aiStudyMode: AiStudyMode = AiStudyMode.COACH,
+    val aiCachedRoute: String = "",
+    val seasonalEffectMode: SeasonalEffectMode = SeasonalEffectMode.AUTO
 )
 
 fun normalizeGeminiApiKey(raw: String): String =
@@ -37,6 +42,9 @@ class PreferencesManager(private val context: Context) {
         val NOTIFICATIONS = booleanPreferencesKey("notifications_enabled")
         val AI_RELAY_URL = stringPreferencesKey("ai_relay_url")
         val AI_API_KEY = stringPreferencesKey("ai_api_key")
+        val AI_STUDY_MODE = stringPreferencesKey("ai_study_mode")
+        val AI_CACHED_ROUTE = stringPreferencesKey("ai_cached_route")
+        val SEASONAL_EFFECT_MODE = stringPreferencesKey("seasonal_effect_mode")
     }
 
     val preferencesFlow: Flow<UserAppPreferences> = context.ltbDataStore.data.map { prefs ->
@@ -45,7 +53,10 @@ class PreferencesManager(private val context: Context) {
             themeMode = ThemeMode.fromKey(prefs[Keys.THEME_MODE]),
             notificationsEnabled = prefs[Keys.NOTIFICATIONS] ?: true,
             aiRelayUrl = prefs[Keys.AI_RELAY_URL].orEmpty(),
-            aiApiKey = normalizeGeminiApiKey(prefs[Keys.AI_API_KEY].orEmpty())
+            aiApiKey = normalizeGeminiApiKey(prefs[Keys.AI_API_KEY].orEmpty()),
+            aiStudyMode = AiStudyMode.fromKey(prefs[Keys.AI_STUDY_MODE]),
+            aiCachedRoute = prefs[Keys.AI_CACHED_ROUTE].orEmpty(),
+            seasonalEffectMode = SeasonalEffectMode.fromKey(prefs[Keys.SEASONAL_EFFECT_MODE])
         )
     }
 
@@ -68,6 +79,21 @@ class PreferencesManager(private val context: Context) {
 
     suspend fun setAiApiKey(apiKey: String) {
         val clean = normalizeGeminiApiKey(apiKey)
-        context.ltbDataStore.edit { it[Keys.AI_API_KEY] = clean }
+        context.ltbDataStore.edit {
+            it[Keys.AI_API_KEY] = clean
+            it[Keys.AI_CACHED_ROUTE] = ""
+        }
+    }
+
+    suspend fun setAiStudyMode(mode: AiStudyMode) {
+        context.ltbDataStore.edit { it[Keys.AI_STUDY_MODE] = mode.storageKey }
+    }
+
+    suspend fun setAiCachedRoute(route: String) {
+        context.ltbDataStore.edit { it[Keys.AI_CACHED_ROUTE] = route.trim() }
+    }
+
+    suspend fun setSeasonalEffectMode(mode: SeasonalEffectMode) {
+        context.ltbDataStore.edit { it[Keys.SEASONAL_EFFECT_MODE] = mode.storageKey }
     }
 }

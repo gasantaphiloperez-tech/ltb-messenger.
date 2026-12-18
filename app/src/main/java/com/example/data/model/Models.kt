@@ -5,6 +5,8 @@ import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
+import java.util.Calendar
+import java.util.TimeZone
 
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>
@@ -18,6 +20,17 @@ sealed interface AiStreamState {
     data class Streaming(val text: String) : AiStreamState
     data class Success(val text: String) : AiStreamState
     data class Error(val message: String) : AiStreamState
+}
+
+enum class AiStudyMode(val storageKey: String) {
+    FAST("fast"),
+    COACH("coach"),
+    DETAILED("detailed");
+
+    companion object {
+        fun fromKey(key: String?): AiStudyMode =
+            entries.firstOrNull { it.storageKey == key } ?: COACH
+    }
 }
 
 @Keep
@@ -84,6 +97,8 @@ data class ChatMessage(
     val memberUids: List<String> = emptyList(),
     val deliveredTo: List<String> = emptyList(),
     val readBy: List<String> = emptyList(),
+    val deletedFor: List<String> = emptyList(),
+    val deletedForEveryone: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -133,3 +148,53 @@ data class AiSearchResult(
     val snippet: String,
     val score: Int
 )
+
+enum class EuropeanSeason {
+    WINTER,
+    SPRING,
+    SUMMER,
+    AUTUMN;
+
+    companion object {
+        private val EUROPE_TZ: TimeZone = TimeZone.getTimeZone("Europe/Paris")
+
+        /**
+         * Resolves the European meteorological season for a zero-based [Calendar] month (0 = January .. 11 = December).
+         */
+        fun forMonth(monthZeroBased: Int): EuropeanSeason = when (monthZeroBased) {
+            Calendar.DECEMBER, Calendar.JANUARY, Calendar.FEBRUARY -> WINTER
+            Calendar.MARCH, Calendar.APRIL, Calendar.MAY -> SPRING
+            Calendar.JUNE, Calendar.JULY, Calendar.AUGUST -> SUMMER
+            Calendar.SEPTEMBER, Calendar.OCTOBER, Calendar.NOVEMBER -> AUTUMN
+            else -> WINTER
+        }
+
+        fun current(nowMs: Long = System.currentTimeMillis()): EuropeanSeason {
+            val cal = Calendar.getInstance(EUROPE_TZ).apply { timeInMillis = nowMs }
+            return forMonth(cal.get(Calendar.MONTH))
+        }
+    }
+}
+
+enum class SeasonalEffectMode(val storageKey: String) {
+    AUTO("auto"),
+    WINTER("winter"),
+    SPRING("spring"),
+    SUMMER("summer"),
+    AUTUMN("autumn"),
+    OFF("off");
+
+    fun resolve(nowMs: Long = System.currentTimeMillis()): EuropeanSeason? = when (this) {
+        AUTO -> EuropeanSeason.current(nowMs)
+        WINTER -> EuropeanSeason.WINTER
+        SPRING -> EuropeanSeason.SPRING
+        SUMMER -> EuropeanSeason.SUMMER
+        AUTUMN -> EuropeanSeason.AUTUMN
+        OFF -> null
+    }
+
+    companion object {
+        fun fromKey(key: String?): SeasonalEffectMode =
+            entries.firstOrNull { it.storageKey == key } ?: AUTO
+    }
+}

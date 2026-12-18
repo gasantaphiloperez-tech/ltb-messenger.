@@ -82,6 +82,8 @@
         "memberUids": { "type": "array" },
         "deliveredTo": { "type": "array" },
         "readBy": { "type": "array" },
+        "deletedFor": { "type": "array", "description": "Optional list of member UIDs who deleted this message only for themselves" },
+        "deletedForEveryone": { "type": "boolean", "description": "Optional flag set to true when the sender deleted this message for all members" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

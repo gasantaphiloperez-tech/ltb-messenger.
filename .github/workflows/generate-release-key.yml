@@ -1,0 +1,106 @@
+name: Generer Cle Signature (1 seule fois)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generate-key:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Verifier que le depot est prive
+        shell: bash
+        env:
+          REPO_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          set -euo pipefail
+          if [ "${REPO_PRIVATE}" != "true" ]; then
+            echo "::error::ARRET DE SECURITE : Ton depot GitHub est actuellement PUBLIC."
+            echo "Passe-le d'abord en PRIVE : Settings -> Danger Zone -> Change visibility -> Make private."
+            echo "Relance ensuite ce workflow."
+            exit 1
+          fi
+          echo "OK : Le depot est bien prive."
+
+      - name: Installer Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Generer la cle de signature permanente
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p out
+
+          PASS="$(openssl rand -hex 16)"
+          echo "::add-mask::${PASS}"
+
+          keytool -genkeypair -noprompt \
+            -keystore out/my-upload-key.jks \
+            -storepass "${PASS}" \
+            -alias upload \
+            -keypass "${PASS}" \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=LTB Messenger,O=LTB,C=CF" >/dev/null
+
+          B64="$(base64 -w 0 out/my-upload-key.jks)"
+          echo "::add-mask::${B64}"
+
+          printf '%s' "${B64}" > out/RELEASE_KEYSTORE_BASE64.txt
+          printf '%s' "${PASS}" > out/PASSWORD.txt
+
+          LC_ALL=C keytool -list -v \
+            -keystore out/my-upload-key.jks \
+            -alias upload \
+            -storepass "${PASS}" \
+            -keypass "${PASS}" | grep -E "SHA1:|SHA256:" > out/SHA1.txt
+
+          cat <<'EOF' > out/LIRE_MOI.txt
+          LTB Messenger - Cle de signature permanente (CONFIDENTIEL)
+          ==========================================================
+
+          1. Dans GitHub -> Settings -> Secrets and variables -> Actions,
+             cree ces 3 secrets (New repository secret) :
+             - RELEASE_KEYSTORE_BASE64 : tout le contenu de RELEASE_KEYSTORE_BASE64.txt
+             - KEYSTORE_PASSWORD       : tout le contenu de PASSWORD.txt
+             - KEY_PASSWORD            : le meme texte que PASSWORD.txt
+
+          2. Dans Firebase Console (Parametres du projet -> ton appli Android),
+             ajoute l'empreinte SHA1 ecrite dans SHA1.txt (une seule fois).
+
+          3. IMPORTANT SECURITE :
+             - Garde ce fichier ZIP en lieu sur (par exemple dans un dossier prive Google Drive).
+             - Ne le partage avec personne et ne l'envoie pas dans le code GitHub.
+             - Supprime l'artifact LTB-Cle-Signature-PRIVEE-A-Supprimer dans GitHub Actions
+               des que les 3 secrets sont enregistres.
+          EOF
+
+          # Verification du decodage exactement comme dans build-apk.yml
+          tr -d '[:space:]' < out/RELEASE_KEYSTORE_BASE64.txt | base64 -d > /tmp/check.jks
+          keytool -list -keystore /tmp/check.jks -alias upload -storepass "${PASS}" >/dev/null
+          rm -f /tmp/check.jks
+
+          echo "=== CLE GENEREE ET VERIFIEE ==="
+          echo "=== EMPREINTES PUBLIQUES POUR FIREBASE ==="
+          cat out/SHA1.txt
+
+      - name: Deposer le fichier ZIP temporaire (1 jour)
+        uses: actions/upload-artifact@v4
+        with:
+          name: LTB-Cle-Signature-PRIVEE-A-Supprimer
+          path: out/
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Nettoyer les fichiers temporaires
+        if: always()
+        shell: bash
+        run: rm -rf out /tmp/check.jks

@@ -87,6 +87,8 @@ service cloud.firestore {
              data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 50 && data.memberUids[0] is string &&
              isValidStringList(data.deliveredTo, 50) &&
              isValidStringList(data.readBy, 50) &&
+             (!('deletedFor' in data) || isValidStringList(data.deletedFor, 50)) &&
+             (!('deletedForEveryone' in data) || data.deletedForEveryone is bool) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -273,8 +275,34 @@ service cloud.firestore {
                          isValidChatMessage(incoming()) &&
                          incoming().chatId == existing().chatId &&
                          incoming().senderId == existing().senderId &&
+                         incoming().senderName == existing().senderName &&
+                         incoming().memberUids == existing().memberUids &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['deliveredTo', 'readBy', 'updatedAt']);
+                         (
+                           // Action: Delivery and read receipts
+                           incoming().diff(existing()).affectedKeys().hasOnly(['deliveredTo', 'readBy', 'updatedAt']) ||
+                           // Action: Delete for me (member may only add their own UID; append-only)
+                           (incoming().diff(existing()).affectedKeys().hasOnly(['deletedFor', 'updatedAt']) &&
+                            'deletedFor' in incoming() &&
+                            ((!('deletedFor' in existing()) && incoming().deletedFor == [request.auth.uid]) ||
+                             ('deletedFor' in existing() &&
+                              request.auth.uid in incoming().deletedFor &&
+                              incoming().deletedFor.hasAll(existing().deletedFor) &&
+                              (request.auth.uid in existing().deletedFor
+                                ? incoming().deletedFor.size() == existing().deletedFor.size()
+                                : incoming().deletedFor.size() == existing().deletedFor.size() + 1)))) ||
+                           // Action: Delete for everyone (sender only; clears text and removes attachments)
+                           (existing().senderId == request.auth.uid &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['text', 'messageType', 'deletedForEveryone', 'attachmentName', 'attachmentMime', 'attachmentData', 'durationMs', 'updatedAt']) &&
+                            'deletedForEveryone' in incoming() &&
+                            incoming().deletedForEveryone == true &&
+                            incoming().text == '' &&
+                            incoming().messageType == 'text' &&
+                            !('attachmentName' in incoming()) &&
+                            !('attachmentMime' in incoming()) &&
+                            !('attachmentData' in incoming()) &&
+                            !('durationMs' in incoming()))
+                         );
 
         allow delete: if isSignedIn() &&
                          isValidId(chatId) &&

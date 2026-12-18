@@ -224,6 +224,93 @@ test("Chats and messages: member access, read receipts, own-message delete, and 
   );
 });
 
+test("Chat messages: delete for me and delete for everyone rules", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const created = new Date(Date.now() - 5000);
+  const now = new Date(Date.now() - 1000);
+
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("chat_del").set({
+      title: "Revision",
+      group: false,
+      createdBy: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+      lastMessageText: "Salut",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageAt: created,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  const aliceMsg = aliceDb.collection("chats").doc("chat_del").collection("messages").doc("msg_2");
+  const bobMsg = bobDb.collection("chats").doc("chat_del").collection("messages").doc("msg_2");
+  const charlieMsg = charlieDb.collection("chats").doc("chat_del").collection("messages").doc("msg_2");
+
+  await assertSucceeds(
+    aliceMsg.set({
+      chatId: "chat_del",
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      text: "Message confidentiel",
+      messageType: "text",
+      memberUids: [ALICE_UID, BOB_UID],
+      deliveredTo: [ALICE_UID],
+      readBy: [ALICE_UID],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Outsider cannot hide or edit message
+  await assertFails(charlieMsg.update({ deletedFor: [CHARLIE_UID], updatedAt: now }));
+
+  // Bob cannot hide a message on behalf of Alice or both users at once
+  await assertFails(bobMsg.update({ deletedFor: [ALICE_UID], updatedAt: now }));
+  await assertFails(bobMsg.update({ deletedFor: [BOB_UID, ALICE_UID], updatedAt: now }));
+
+  // Bob cannot tamper with text while updating deletedFor
+  await assertFails(bobMsg.update({ deletedFor: [BOB_UID], text: "Modifie", updatedAt: now }));
+
+  // Bob CAN hide Alice's message for himself
+  await assertSucceeds(bobMsg.update({ deletedFor: [BOB_UID], updatedAt: now }));
+
+  // Bob CANNOT inject Alice after he is already in deletedFor
+  await assertFails(bobMsg.update({ deletedFor: [BOB_UID, ALICE_UID], updatedAt: now }));
+
+  // Alice cannot remove Bob from deletedFor when hiding for herself
+  await assertFails(aliceMsg.update({ deletedFor: [ALICE_UID], updatedAt: now }));
+
+  // Alice CAN append herself to deletedFor
+  await assertSucceeds(aliceMsg.update({ deletedFor: [BOB_UID, ALICE_UID], updatedAt: now }));
+
+  // Bob (recipient) cannot delete Alice's message for everyone
+  await assertFails(
+    bobMsg.update({ text: "", messageType: "text", deletedForEveryone: true, updatedAt: now })
+  );
+
+  // Alice (sender) cannot mark deletedForEveryone while keeping text
+  await assertFails(
+    aliceMsg.update({ text: "Encore la", messageType: "text", deletedForEveryone: true, updatedAt: now })
+  );
+
+  // Alice CAN delete for everyone when scrubbing text and resetting type to text
+  await assertSucceeds(
+    aliceMsg.update({ text: "", messageType: "text", deletedForEveryone: true, updatedAt: now })
+  );
+
+  // Alice can also update chat lastMessageText preview
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("chat_del").update({
+      lastMessageText: "Ce message a été supprimé",
+      updatedAt: now,
+    })
+  );
+});
+
 test("LTB AI sessions and messages: strict owner isolation", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();

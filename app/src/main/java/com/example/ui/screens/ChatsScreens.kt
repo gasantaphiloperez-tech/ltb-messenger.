@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -21,13 +22,23 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -39,6 +50,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.GroupAdd
@@ -62,6 +74,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -78,26 +91,37 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.example.core.LocalAppLanguage
 import com.example.core.LocalAppStrings
 import com.example.core.NotificationHelper
 import com.example.data.model.ChatConversation
 import com.example.data.model.ChatMessage
 import com.example.data.model.PrivateUserProfile
 import com.example.data.model.PublicUserProfile
+import com.example.data.model.SeasonalEffectMode
 import com.example.data.model.UiState
 import com.example.tools.DocumentGenerators
+import com.example.tools.VoiceConversationController
+import com.example.tools.VoiceRecordResult
 import com.example.tools.VoiceRecorderPlayer
 import com.example.ui.components.LtbPillBadge
+import com.example.ui.components.MessageActionsDialog
 import com.example.ui.components.MessageStatusTicks
+import com.example.ui.components.SeasonalComposerBox
 import com.example.ui.components.UserAvatar
+import com.example.ui.components.copyTextToClipboard
+import com.example.ui.components.readClipboardText
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -162,6 +186,9 @@ fun ChatsListScreen(
             modifier = Modifier
                 .widthIn(max = 760.dp)
                 .fillMaxSize()
+                .windowInsetsPadding(
+                    WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top)
+                )
                 .padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
             Row(
@@ -610,19 +637,44 @@ fun ChatRoomScreen(
         durationMs: Long?
     ) -> Unit,
     onMarkRead: (String, List<ChatMessage>) -> Unit,
-    onDeleteMessage: (String, String) -> Unit
+    onDeleteMessageForMe: (chatId: String, messageId: String) -> Unit,
+    onDeleteMessageForEveryone: (chatId: String, messageId: String, isLatest: Boolean, deletedPreview: String) -> Unit,
+    seasonalEffectMode: SeasonalEffectMode = SeasonalEffectMode.AUTO
 ) {
+    val activeSeason = remember(seasonalEffectMode) { seasonalEffectMode.resolve() }
     val strings = LocalAppStrings.current
+    val language = LocalAppLanguage.current
     val context = LocalContext.current
     var messageInput by remember { mutableStateOf("") }
     var isRecording by remember { mutableStateOf(false) }
+    var recordingSeconds by remember { mutableStateOf(0) }
     var playingMessageId by remember { mutableStateOf<String?>(null) }
-    var messageToDelete by remember { mutableStateOf<ChatMessage?>(null) }
+    var speakingMessageId by remember { mutableStateOf<String?>(null) }
+    var selectedMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var showAttachDialog by remember { mutableStateOf(false) }
 
     val voiceHandler = remember(context) { VoiceRecorderPlayer(context) }
-    DisposableEffect(Unit) {
-        onDispose { voiceHandler.releaseAll() }
+    val ttsController = remember(context) { VoiceConversationController(context) }
+    DisposableEffect(voiceHandler, ttsController) {
+        ttsController.onSpeakingStateChanged = { speaking ->
+            if (!speaking) speakingMessageId = null
+        }
+        onDispose {
+            voiceHandler.releaseAll()
+            ttsController.release()
+        }
+    }
+
+    LaunchedEffect(isRecording) {
+        if (isRecording) {
+            recordingSeconds = 0
+            while (true) {
+                delay(1000L)
+                recordingSeconds++
+            }
+        } else {
+            recordingSeconds = 0
+        }
     }
 
     BackHandler(onBack = onBack)
@@ -631,7 +683,13 @@ fun ChatRoomScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            isRecording = voiceHandler.startRecording()
+            val started = voiceHandler.startRecording()
+            isRecording = started
+            if (!started) {
+                Toast.makeText(context, strings.voiceRecordError, Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            Toast.makeText(context, strings.voicePermissionRequired, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -676,7 +734,7 @@ fun ChatRoomScreen(
     val messages = (messagesState as? UiState.Success)?.data.orEmpty()
     val listState = rememberLazyListState()
 
-    LaunchedEffect(chat?.id, messages.size) {
+    LaunchedEffect(chat?.id, messages.lastOrNull()?.id) {
         if (chat != null && messages.isNotEmpty()) {
             onMarkRead(chat.id, messages)
             listState.animateScrollToItem((messages.size - 1).coerceAtLeast(0))
@@ -712,7 +770,9 @@ fun ChatRoomScreen(
                     IconButton(onClick = onBack, modifier = Modifier.testTag("chat_back_btn")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = strings.cancelAction)
                     }
-                }
+                },
+                windowInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
             )
         }
     ) { padding ->
@@ -720,6 +780,8 @@ fun ChatRoomScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .consumeWindowInsets(padding)
+                .imePadding()
         ) {
             Box(modifier = Modifier.weight(1f)) {
                 when (messagesState) {
@@ -769,9 +831,7 @@ fun ChatRoomScreen(
                                             .widthIn(max = 310.dp)
                                             .combinedClickable(
                                                 onClick = {},
-                                                onLongClick = {
-                                                    if (isMine) messageToDelete = msg
-                                                }
+                                                onLongClick = { selectedMessage = msg }
                                             )
                                             .testTag("chat_msg_${msg.id}")
                                     ) {
@@ -786,99 +846,124 @@ fun ChatRoomScreen(
                                                 Spacer(modifier = Modifier.height(2.dp))
                                             }
 
-                                            when (msg.messageType) {
-                                                "image" -> {
-                                                    val bmp = remember(msg.attachmentData) {
-                                                        msg.attachmentData?.let { b64 ->
-                                                            runCatching {
-                                                                val bytes = Base64.decode(b64, Base64.DEFAULT)
-                                                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                                                            }.getOrNull()
+                                            if (msg.deletedForEveryone) {
+                                                Text(
+                                                    text = strings.messageDeletedPlaceholder,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontStyle = FontStyle.Italic,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            } else {
+                                                when (msg.messageType) {
+                                                    "image" -> {
+                                                        val bmp = remember(msg.attachmentData) {
+                                                            msg.attachmentData?.let { b64 ->
+                                                                runCatching {
+                                                                    val bytes = Base64.decode(b64, Base64.DEFAULT)
+                                                                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                                                }.getOrNull()
+                                                            }
+                                                        }
+                                                        if (bmp != null) {
+                                                            Image(
+                                                                bitmap = bmp.asImageBitmap(),
+                                                                contentDescription = msg.attachmentName ?: "Photo",
+                                                                contentScale = ContentScale.Crop,
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .height(170.dp)
+                                                                    .clip(RoundedCornerShape(10.dp))
+                                                            )
+                                                            Spacer(modifier = Modifier.height(6.dp))
                                                         }
                                                     }
-                                                    if (bmp != null) {
-                                                        Image(
-                                                            bitmap = bmp.asImageBitmap(),
-                                                            contentDescription = msg.attachmentName ?: "Photo",
-                                                            contentScale = ContentScale.Crop,
+                                                    "video" -> {
+                                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                                            Icon(Icons.Filled.Videocam, contentDescription = null)
+                                                            Spacer(modifier = Modifier.width(6.dp))
+                                                            Text(
+                                                                text = msg.attachmentName ?: "Vidéo",
+                                                                style = MaterialTheme.typography.labelMedium
+                                                            )
+                                                        }
+                                                        Spacer(modifier = Modifier.height(4.dp))
+                                                    }
+                                                    "document" -> {
+                                                        Row(
                                                             modifier = Modifier
-                                                                .fillMaxWidth()
-                                                                .height(170.dp)
                                                                 .clip(RoundedCornerShape(10.dp))
-                                                        )
-                                                        Spacer(modifier = Modifier.height(6.dp))
+                                                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                                .padding(8.dp),
+                                                            verticalAlignment = Alignment.CenterVertically
+                                                        ) {
+                                                            Icon(Icons.Filled.Description, contentDescription = null)
+                                                            Spacer(modifier = Modifier.width(6.dp))
+                                                            Text(
+                                                                text = msg.attachmentName ?: "Document",
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                maxLines = 2
+                                                            )
+                                                        }
+                                                        Spacer(modifier = Modifier.height(4.dp))
+                                                    }
+                                                    "voice" -> {
+                                                        val isPlaying = playingMessageId == msg.id
+                                                        val totalSecs = ((msg.durationMs ?: 1000L) / 1000L).coerceAtLeast(1L)
+                                                        val formattedDur = "${totalSecs / 60}:${(totalSecs % 60).toString().padStart(2, '0')}"
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            modifier = Modifier
+                                                                .heightIn(min = 48.dp)
+                                                                .clip(RoundedCornerShape(12.dp))
+                                                                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.7f))
+                                                                .combinedClickable(
+                                                                    onClick = {
+                                                                        if (isPlaying) {
+                                                                            voiceHandler.stopPlayback()
+                                                                            playingMessageId = null
+                                                                        } else if (!msg.attachmentData.isNullOrBlank()) {
+                                                                            ttsController.stopSpeaking()
+                                                                            speakingMessageId = null
+                                                                            playingMessageId = msg.id
+                                                                            voiceHandler.playBase64Audio(
+                                                                                messageId = msg.id,
+                                                                                base64Data = msg.attachmentData,
+                                                                                onCompletion = { playingMessageId = null },
+                                                                                onError = {
+                                                                                    playingMessageId = null
+                                                                                    Toast.makeText(context, strings.voicePlayError, Toast.LENGTH_SHORT).show()
+                                                                                }
+                                                                            )
+                                                                        } else {
+                                                                            Toast.makeText(context, strings.voicePlayError, Toast.LENGTH_SHORT).show()
+                                                                        }
+                                                                    },
+                                                                    onLongClick = { selectedMessage = msg }
+                                                                )
+                                                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                                                .testTag("chat_voice_play_${msg.id}")
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = if (isPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                                                                contentDescription = if (isPlaying) strings.voiceTapToStop else strings.listenAction
+                                                            )
+                                                            Spacer(modifier = Modifier.width(8.dp))
+                                                            Text(
+                                                                text = "${strings.voiceTapToRecord} · $formattedDur",
+                                                                style = MaterialTheme.typography.labelLarge
+                                                            )
+                                                        }
+                                                        Spacer(modifier = Modifier.height(4.dp))
                                                     }
                                                 }
-                                                "video" -> {
-                                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                                        Icon(Icons.Filled.Videocam, contentDescription = null)
-                                                        Spacer(modifier = Modifier.width(6.dp))
-                                                        Text(
-                                                            text = msg.attachmentName ?: "Vidéo",
-                                                            style = MaterialTheme.typography.labelMedium
-                                                        )
-                                                    }
-                                                    Spacer(modifier = Modifier.height(4.dp))
-                                                }
-                                                "document" -> {
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .clip(RoundedCornerShape(10.dp))
-                                                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                                                            .padding(8.dp),
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        Icon(Icons.Filled.Description, contentDescription = null)
-                                                        Spacer(modifier = Modifier.width(6.dp))
-                                                        Text(
-                                                            text = msg.attachmentName ?: "Document",
-                                                            style = MaterialTheme.typography.labelMedium,
-                                                            maxLines = 2
-                                                        )
-                                                    }
-                                                    Spacer(modifier = Modifier.height(4.dp))
-                                                }
-                                                "voice" -> {
-                                                    val isPlaying = playingMessageId == msg.id
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        modifier = Modifier
-                                                            .clip(RoundedCornerShape(12.dp))
-                                                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.7f))
-                                                            .clickable {
-                                                                if (isPlaying) {
-                                                                    voiceHandler.stopPlayback()
-                                                                    playingMessageId = null
-                                                                } else if (!msg.attachmentData.isNullOrBlank()) {
-                                                                    playingMessageId = msg.id
-                                                                    voiceHandler.playBase64Audio(msg.id, msg.attachmentData) {
-                                                                        playingMessageId = null
-                                                                    }
-                                                                }
-                                                            }
-                                                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = if (isPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow,
-                                                            contentDescription = strings.voiceTapToRecord
-                                                        )
-                                                        Spacer(modifier = Modifier.width(6.dp))
-                                                        val secs = ((msg.durationMs ?: 1000L) / 1000L).coerceAtLeast(1L)
-                                                        Text(
-                                                            text = "🎤 ${secs}s",
-                                                            style = MaterialTheme.typography.labelLarge
-                                                        )
-                                                    }
-                                                    Spacer(modifier = Modifier.height(4.dp))
-                                                }
-                                            }
 
-                                            if (msg.text.isNotBlank()) {
-                                                Text(
-                                                    text = msg.text,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = MaterialTheme.colorScheme.onSurface
-                                                )
+                                                if (msg.text.isNotBlank()) {
+                                                    Text(
+                                                        text = msg.text,
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                }
                                             }
 
                                             Spacer(modifier = Modifier.height(4.dp))
@@ -895,7 +980,7 @@ fun ChatRoomScreen(
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
-                                                if (isMine) {
+                                                if (isMine && !msg.deletedForEveryone) {
                                                     MessageStatusTicks(
                                                         isReadByPeer = isReadByPeer,
                                                         isDeliveredToPeer = isDeliveredByPeer,
@@ -915,95 +1000,183 @@ fun ChatRoomScreen(
                 }
             }
 
-            // Composer Bar
-            Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            // Composer Bar with seasonal European ambient animation
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                SeasonalComposerBox(
+                    season = activeSeason,
+                    isActive = messageInput.isNotBlank() || isRecording,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    IconButton(
-                        onClick = { showAttachDialog = true },
-                        modifier = Modifier.testTag("chat_attach_btn")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Filled.AttachFile, contentDescription = strings.attachDocument)
-                    }
+                        if (isRecording) {
+                            IconButton(
+                                onClick = {
+                                    voiceHandler.stopRecordingAndCancel()
+                                    isRecording = false
+                                },
+                                modifier = Modifier.testTag("chat_voice_cancel_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = strings.cancelRecordingAction,
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
 
-                    IconButton(
-                        onClick = {
-                            val activeChat = chat ?: return@IconButton
-                            if (isRecording) {
-                                isRecording = false
-                                val audio = voiceHandler.stopRecordingAndGetBase64()
-                                if (audio != null) {
-                                    onSendMessage(
-                                        activeChat,
-                                        "",
-                                        "voice",
-                                        "voice_note.m4a",
-                                        "audio/mp4",
-                                        audio.first,
-                                        audio.second
+                            val elapsedLabel = "${recordingSeconds / 60}:${(recordingSeconds % 60).toString().padStart(2, '0')}"
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.error)
+                                )
+                                Text(
+                                    text = "$elapsedLabel  ${strings.voiceRecordingLabel}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.error,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            IconButton(
+                                onClick = {
+                                    val activeChat = chat ?: return@IconButton
+                                    isRecording = false
+                                    when (val result = voiceHandler.stopRecording()) {
+                                        is VoiceRecordResult.Success -> {
+                                            onSendMessage(
+                                                activeChat,
+                                                "",
+                                                "voice",
+                                                "voice_note.m4a",
+                                                "audio/mp4",
+                                                result.base64,
+                                                result.durationMs
+                                            )
+                                        }
+                                        VoiceRecordResult.TooShort -> {
+                                            Toast.makeText(context, strings.voiceRecordTooShort, Toast.LENGTH_SHORT).show()
+                                        }
+                                        VoiceRecordResult.TooLarge -> {
+                                            Toast.makeText(context, strings.voiceRecordTooLarge, Toast.LENGTH_SHORT).show()
+                                        }
+                                        VoiceRecordResult.Error -> {
+                                            Toast.makeText(context, strings.voiceRecordError, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primaryContainer)
+                                    .testTag("chat_voice_send_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = strings.voiceTapToStop,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        } else {
+                            IconButton(
+                                onClick = { showAttachDialog = true },
+                                modifier = Modifier.testTag("chat_attach_btn")
+                            ) {
+                                Icon(Icons.Filled.AttachFile, contentDescription = strings.attachMenuTitle)
+                            }
+
+                            OutlinedTextField(
+                                value = messageInput,
+                                onValueChange = { messageInput = it },
+                                placeholder = {
+                                    Text(
+                                        text = strings.messageInputPlaceholder,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                maxLines = 4,
+                                shape = RoundedCornerShape(22.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = Color.Transparent,
+                                    unfocusedContainerColor = Color.Transparent,
+                                    disabledContainerColor = Color.Transparent,
+                                    focusedBorderColor = Color.Transparent,
+                                    unfocusedBorderColor = Color.Transparent,
+                                    disabledBorderColor = Color.Transparent
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 2.dp)
+                                    .testTag("chat_message_input")
+                            )
+
+                            if (messageInput.isBlank()) {
+                                IconButton(
+                                    onClick = {
+                                        if (chat == null) return@IconButton
+                                        ttsController.stopSpeaking()
+                                        speakingMessageId = null
+                                        playingMessageId = null
+                                        val granted = ContextCompat.checkSelfPermission(
+                                            context,
+                                            Manifest.permission.RECORD_AUDIO
+                                        ) == PackageManager.PERMISSION_GRANTED
+                                        if (granted) {
+                                            val started = voiceHandler.startRecording()
+                                            isRecording = started
+                                            if (!started) {
+                                                Toast.makeText(context, strings.voiceRecordError, Toast.LENGTH_SHORT).show()
+                                            }
+                                        } else {
+                                            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                        }
+                                    },
+                                    enabled = chat != null,
+                                    modifier = Modifier.testTag("chat_voice_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Mic,
+                                        contentDescription = strings.voiceTapToRecord,
+                                        tint = MaterialTheme.colorScheme.onSurface
                                     )
                                 }
                             } else {
-                                val granted = ContextCompat.checkSelfPermission(
-                                    context,
-                                    Manifest.permission.RECORD_AUDIO
-                                ) == PackageManager.PERMISSION_GRANTED
-                                if (granted) {
-                                    isRecording = voiceHandler.startRecording()
-                                } else {
-                                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                IconButton(
+                                    onClick = {
+                                        val activeChat = chat ?: return@IconButton
+                                        if (messageInput.isNotBlank()) {
+                                            onSendMessage(activeChat, messageInput, "text", null, null, null, null)
+                                            messageInput = ""
+                                        }
+                                    },
+                                    enabled = chat != null,
+                                    modifier = Modifier.testTag("chat_send_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Send,
+                                        contentDescription = strings.newMessageAction,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
                                 }
                             }
-                        },
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(
-                                if (isRecording) MaterialTheme.colorScheme.errorContainer
-                                else MaterialTheme.colorScheme.surface
-                            )
-                            .testTag("chat_voice_btn")
-                    ) {
-                        Icon(
-                            imageVector = if (isRecording) Icons.Filled.Stop else Icons.Filled.Mic,
-                            contentDescription = if (isRecording) strings.voiceTapToStop else strings.voiceTapToRecord,
-                            tint = if (isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-
-                    OutlinedTextField(
-                        value = messageInput,
-                        onValueChange = { messageInput = it },
-                        placeholder = {
-                            Text(if (isRecording) strings.voiceRecordingLabel else strings.messageInputPlaceholder)
-                        },
-                        maxLines = 4,
-                        shape = RoundedCornerShape(22.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 4.dp)
-                            .testTag("chat_message_input")
-                    )
-
-                    IconButton(
-                        onClick = {
-                            val activeChat = chat ?: return@IconButton
-                            if (messageInput.isNotBlank()) {
-                                onSendMessage(activeChat, messageInput, "text", null, null, null, null)
-                                messageInput = ""
-                            }
-                        },
-                        enabled = messageInput.isNotBlank() && chat != null,
-                        modifier = Modifier.testTag("chat_send_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Send,
-                            contentDescription = strings.newMessageAction,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
+                        }
                     }
                 }
             }
@@ -1013,9 +1186,28 @@ fun ChatRoomScreen(
     if (showAttachDialog) {
         AlertDialog(
             onDismissRequest = { showAttachDialog = false },
-            title = { Text(strings.attachDocument) },
+            title = { Text(strings.attachMenuTitle) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            showAttachDialog = false
+                            val pasted = readClipboardText(context)
+                            if (pasted != null) {
+                                messageInput = if (messageInput.isBlank()) pasted else "$messageInput$pasted"
+                            } else {
+                                Toast.makeText(context, strings.clipboardEmpty, Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("chat_paste_btn")
+                    ) {
+                        Icon(Icons.Filled.ContentPaste, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(strings.pasteAction)
+                    }
                     Button(
                         onClick = {
                             showAttachDialog = false
@@ -1023,7 +1215,9 @@ fun ChatRoomScreen(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
                             )
                         },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.Filled.Image, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
@@ -1043,7 +1237,9 @@ fun ChatRoomScreen(
                                 )
                             )
                         },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.Filled.Description, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
@@ -1059,28 +1255,71 @@ fun ChatRoomScreen(
         )
     }
 
-    if (messageToDelete != null && chat != null) {
-        AlertDialog(
-            onDismissRequest = { messageToDelete = null },
-            title = { Text(strings.deleteMessageConfirm) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val target = messageToDelete
-                        messageToDelete = null
-                        if (target != null) onDeleteMessage(chat.id, target.id)
+    val targetMsg = selectedMessage
+    if (targetMsg != null && chat != null) {
+        val isMine = targetMsg.senderId == currentUserId
+        val hasText = !targetMsg.deletedForEveryone && targetMsg.text.isNotBlank()
+        val isSpeakingTarget = speakingMessageId == targetMsg.id
+        val isLatest = messages.lastOrNull()?.id == targetMsg.id
+        MessageActionsDialog(
+            title = strings.messageActionsTitle,
+            messageText = if (hasText) targetMsg.text else "",
+            selectTextHint = strings.selectTextHint,
+            isSpeaking = isSpeakingTarget,
+            copyLabel = strings.copyAction,
+            listenLabel = strings.listenAction,
+            stopListeningLabel = strings.stopListeningAction,
+            deleteForMeLabel = strings.deleteForMe,
+            deleteForEveryoneLabel = if (isMine && !targetMsg.deletedForEveryone) strings.deleteForEveryone else null,
+            cancelLabel = strings.cancelAction,
+            onCopy = if (hasText) {
+                {
+                    copyTextToClipboard(context, targetMsg.text)
+                    Toast.makeText(context, strings.copiedMessage, Toast.LENGTH_SHORT).show()
+                    selectedMessage = null
+                }
+            } else null,
+            onToggleListen = if (hasText) {
+                {
+                    if (isSpeakingTarget) {
+                        ttsController.stopSpeaking()
+                        speakingMessageId = null
+                    } else {
+                        voiceHandler.stopPlayback()
+                        playingMessageId = null
+                        speakingMessageId = targetMsg.id
+                        ttsController.speak(targetMsg.text, language, flush = true)
                     }
-                ) {
-                    Icon(Icons.Filled.Delete, contentDescription = null)
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(strings.deleteAction)
+                    selectedMessage = null
                 }
+            } else null,
+            onDeleteForMe = {
+                if (playingMessageId == targetMsg.id) {
+                    voiceHandler.stopPlayback()
+                    playingMessageId = null
+                }
+                if (speakingMessageId == targetMsg.id) {
+                    ttsController.stopSpeaking()
+                    speakingMessageId = null
+                }
+                onDeleteMessageForMe(chat.id, targetMsg.id)
+                selectedMessage = null
             },
-            dismissButton = {
-                TextButton(onClick = { messageToDelete = null }) {
-                    Text(strings.cancelAction)
+            onDeleteForEveryone = if (isMine && !targetMsg.deletedForEveryone) {
+                {
+                    if (playingMessageId == targetMsg.id) {
+                        voiceHandler.stopPlayback()
+                        playingMessageId = null
+                    }
+                    if (speakingMessageId == targetMsg.id) {
+                        ttsController.stopSpeaking()
+                        speakingMessageId = null
+                    }
+                    onDeleteMessageForEveryone(chat.id, targetMsg.id, isLatest, strings.messageDeletedPlaceholder)
+                    selectedMessage = null
                 }
-            }
+            } else null,
+            onDismiss = { selectedMessage = null }
         )
     }
 }

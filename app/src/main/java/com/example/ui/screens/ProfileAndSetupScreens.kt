@@ -14,22 +14,37 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AcUnit
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.filled.Eco
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.LocalFlorist
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -70,6 +85,7 @@ import com.example.core.normalizeGeminiApiKey
 import com.example.data.auth.signOutUser
 import com.example.data.model.PrivateUserProfile
 import com.example.data.model.PublicUserProfile
+import com.example.data.model.SeasonalEffectMode
 import com.example.ui.components.UserAvatar
 import com.example.ui.theme.ThemeMode
 
@@ -85,7 +101,8 @@ fun ProfileScreen(
     onSaveProfile: (name: String, bio: String, role: String, photoUrl: String?, discoverable: Boolean) -> Unit,
     onSaveAiApiKey: (String) -> Unit,
     onOpenSetupGuide: () -> Unit,
-    onSignedOut: () -> Unit
+    onSignedOut: () -> Unit,
+    onSeasonalEffectChange: (SeasonalEffectMode) -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val currentLanguage = LocalAppLanguage.current
@@ -122,6 +139,10 @@ fun ProfileScreen(
             modifier = Modifier
                 .widthIn(max = 720.dp)
                 .fillMaxSize()
+                .windowInsetsPadding(
+                    WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top)
+                )
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -297,6 +318,36 @@ fun ProfileScreen(
                         )
                     }
 
+                    Text(strings.seasonalEffectSetting, style = MaterialTheme.typography.titleMedium)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SeasonalEffectMode.entries.forEach { mode ->
+                            val (label, icon) = when (mode) {
+                                SeasonalEffectMode.AUTO -> strings.seasonAuto to Icons.Filled.AutoAwesome
+                                SeasonalEffectMode.WINTER -> strings.seasonWinter to Icons.Filled.AcUnit
+                                SeasonalEffectMode.SPRING -> strings.seasonSpring to Icons.Filled.LocalFlorist
+                                SeasonalEffectMode.SUMMER -> strings.seasonSummer to Icons.Filled.WbSunny
+                                SeasonalEffectMode.AUTUMN -> strings.seasonAutumn to Icons.Filled.Eco
+                                SeasonalEffectMode.OFF -> strings.seasonOff to Icons.Filled.Block
+                            }
+                            FilterChip(
+                                selected = preferences.seasonalEffectMode == mode,
+                                onClick = { onSeasonalEffectChange(mode) },
+                                label = { Text(label) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                modifier = Modifier.testTag("profile_season_${mode.storageKey}")
+                            )
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -443,7 +494,9 @@ fun SetupGuideScreen(onBack: () -> Unit) {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("setup_guide_back_btn")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = strings.cancelAction)
                     }
-                }
+                },
+                windowInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
             )
         }
     ) { padding ->
@@ -463,8 +516,8 @@ fun SetupGuideScreen(onBack: () -> Unit) {
             )
             GuideSection(
                 title = "2. Activation de LTB AI sur APK hors Google Play",
-                body = "• Dans AI Studio ou Google Play, LTB AI utilise Firebase AI Logic (Firebase.ai).\n" +
-                    "• Sur un APK installé manuellement depuis GitHub, il suffit de coller votre clé gratuite Google AI Studio (AQ... / AIza...) dans Profil → Clé LTB AI. Elle reste stockée uniquement sur votre téléphone."
+                body = "• Pour votre usage personnel : collez votre clé gratuite Google AI Studio (AQ... / AIza...) dans Profil → Clé LTB AI. Elle reste stockée uniquement sur votre téléphone et n'est jamais incluse dans l'APK.\n" +
+                    "• Pour que tous les autres utilisateurs puissent utiliser LTB AI sans saisir de clé : déployez le relais gratuit relay-worker/worker.js sur Cloudflare Workers avec votre secret GEMINI_API_KEY, puis ajoutez son URL HTTPS dans GitHub Secrets/Variables sous le nom LTB_AI_RELAY_URL et recompilez l'APK."
             )
             GuideSection(
                 title = "3. Compilation d'un fichier APK installable",

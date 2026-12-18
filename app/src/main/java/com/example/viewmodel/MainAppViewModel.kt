@@ -6,6 +6,7 @@ import com.example.core.AppLanguage
 import com.example.core.PreferencesManager
 import com.example.core.UserAppPreferences
 import com.example.data.auth.UserProfileBootstrapRepository
+import com.example.data.model.AiStudyMode
 import com.example.data.model.PrivateUserProfile
 import com.example.data.model.PublicUserProfile
 import com.example.data.model.UiState
@@ -130,6 +131,24 @@ class MainAppViewModel(
     fun setAiApiKey(apiKey: String) {
         viewModelScope.launch {
             preferencesManager.setAiApiKey(apiKey)
+        }
+    }
+
+    fun setAiStudyMode(mode: AiStudyMode) {
+        viewModelScope.launch {
+            preferencesManager.setAiStudyMode(mode)
+        }
+    }
+
+    fun setAiCachedRoute(route: String) {
+        viewModelScope.launch {
+            preferencesManager.setAiCachedRoute(route)
+        }
+    }
+
+    fun setSeasonalEffectMode(mode: com.example.data.model.SeasonalEffectMode) {
+        viewModelScope.launch {
+            preferencesManager.setSeasonalEffectMode(mode)
         }
     }
 

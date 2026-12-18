@@ -7,6 +7,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -205,11 +206,14 @@ private fun AuthenticatedAppShell(
 
     val activeRelayUrl = preferences.aiRelayUrl.trim().ifBlank { BuildConfig.LTB_AI_RELAY_URL.trim() }
     val activeUserApiKey = preferences.aiApiKey.trim()
+    val activeCachedRoute = preferences.aiCachedRoute.trim()
     val relayUrlRef = remember(currentUserId) { AtomicReference(activeRelayUrl) }
     val apiKeyRef = remember(currentUserId) { AtomicReference(activeUserApiKey) }
+    val cachedRouteRef = remember(currentUserId) { AtomicReference(activeCachedRoute) }
     SideEffect {
         relayUrlRef.set(activeRelayUrl)
         apiKeyRef.set(activeUserApiKey)
+        cachedRouteRef.set(activeCachedRoute)
     }
 
     val aiViewModel: AiAssistantViewModel = viewModel(
@@ -222,7 +226,12 @@ private fun AuthenticatedAppShell(
                     repository = AiRepository(
                         db = db,
                         relayUrlProvider = { relayUrlRef.get() },
-                        userApiKeyProvider = { apiKeyRef.get() }
+                        userApiKeyProvider = { apiKeyRef.get() },
+                        persistedRouteProvider = { cachedRouteRef.get() },
+                        onRoutePersisted = { route ->
+                            cachedRouteRef.set(route)
+                            mainViewModel.setAiCachedRoute(route)
+                        }
                     ),
                     currentUserId = currentUserId
                 )
@@ -329,6 +338,7 @@ private fun AuthenticatedAppShell(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
+                        .consumeWindowInsets(innerPadding)
                 ) {
                     composable(LtbRoutes.HOME) {
                         HomeScreen(
@@ -408,7 +418,9 @@ private fun AuthenticatedAppShell(
                                 )
                             },
                             onMarkRead = chatsViewModel::markMessagesAsRead,
-                            onDeleteMessage = chatsViewModel::deleteOwnMessage
+                            onDeleteMessageForMe = chatsViewModel::deleteMessageForMe,
+                            onDeleteMessageForEveryone = chatsViewModel::deleteMessageForEveryone,
+                            seasonalEffectMode = preferences.seasonalEffectMode
                         )
                     }
 
@@ -427,7 +439,18 @@ private fun AuthenticatedAppShell(
                             onCreateNewSession = aiViewModel::createNewSession,
                             onTogglePin = aiViewModel::togglePin,
                             onDeleteSession = aiViewModel::deleteSession,
-                            onSendPrompt = aiViewModel::sendPrompt,
+                            onSendPrompt = { prompt, lang, type, name, bmp, docText ->
+                                aiViewModel.sendPrompt(
+                                    prompt = prompt,
+                                    language = lang,
+                                    attachmentType = type,
+                                    attachmentName = name,
+                                    attachedImage = bmp,
+                                    documentTextContext = docText,
+                                    studyMode = preferences.aiStudyMode,
+                                    learnerLevel = publicProfile?.roleLabel
+                                )
+                            },
                             onSearchKeywordsChange = aiViewModel::updateSearchKeywords,
                             onSearchRoleFilterChange = aiViewModel::updateRoleFilter,
                             onSearchTypeFilterChange = aiViewModel::updateTypeFilter,
@@ -440,6 +463,23 @@ private fun AuthenticatedAppShell(
                             onSaveAiApiKey = { newKey ->
                                 mainViewModel.setAiApiKey(newKey)
                                 aiViewModel.clearStreamError()
+                            },
+                            studyMode = preferences.aiStudyMode,
+                            onStudyModeChange = mainViewModel::setAiStudyMode,
+                            seasonalEffectMode = preferences.seasonalEffectMode,
+                            onDeleteMessage = aiViewModel::deleteMessage,
+                            onCancelTurn = aiViewModel::cancelActiveTurn,
+                            onSendVoicePrompt = { prompt, lang ->
+                                aiViewModel.sendPrompt(
+                                    prompt = prompt,
+                                    language = lang,
+                                    attachmentType = "none",
+                                    attachmentName = null,
+                                    attachedImage = null,
+                                    documentTextContext = null,
+                                    studyMode = com.example.data.model.AiStudyMode.FAST,
+                                    learnerLevel = publicProfile?.roleLabel
+                                )
                             }
                         )
                     }
@@ -455,7 +495,8 @@ private fun AuthenticatedAppShell(
                             onSaveProfile = mainViewModel::updateProfile,
                             onSaveAiApiKey = mainViewModel::setAiApiKey,
                             onOpenSetupGuide = { navController.navigate(LtbRoutes.SETUP_GUIDE) },
-                            onSignedOut = {}
+                            onSignedOut = {},
+                            onSeasonalEffectChange = mainViewModel::setSeasonalEffectMode
                         )
                     }
 

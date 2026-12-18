@@ -170,7 +170,8 @@ class MessagingRepository(
                     snap.toObjects(
                         ChatMessage::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                    ).filter { currentUserId !in it.deletedFor }
+                        .sortedBy { it.createdAt ?: Timestamp(0, 0) }
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -353,7 +354,10 @@ class MessagingRepository(
             val uid = requireUserId()
             check(uid == currentUserId) { "Signed-in user mismatch" }
             val unread = messages.filter {
-                it.senderId != uid && (!it.readBy.contains(uid) || !it.deliveredTo.contains(uid))
+                it.senderId != uid &&
+                    !it.deletedForEveryone &&
+                    uid !in it.deletedFor &&
+                    (!it.readBy.contains(uid) || !it.deliveredTo.contains(uid))
             }
             if (unread.isEmpty()) return Result.success(Unit)
 
@@ -375,6 +379,70 @@ class MessagingRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, "chats/$chatId/messages")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteMessageForMe(chatId: String, messageId: String): Result<Unit> {
+        val docPath = "chats/$chatId/messages/$messageId"
+        return try {
+            val uid = requireUserId()
+            db.collection("chats").document(chatId)
+                .collection("messages").document(messageId)
+                .update(
+                    mapOf(
+                        "deletedFor" to FieldValue.arrayUnion(uid),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteMessageForEveryone(
+        chatId: String,
+        messageId: String,
+        isLatest: Boolean,
+        deletedPreview: String
+    ): Result<Unit> {
+        val docPath = "chats/$chatId/messages/$messageId"
+        return try {
+            requireUserId()
+            val updates = mapOf<String, Any>(
+                "text" to "",
+                "messageType" to "text",
+                "deletedForEveryone" to true,
+                "attachmentName" to FieldValue.delete(),
+                "attachmentMime" to FieldValue.delete(),
+                "attachmentData" to FieldValue.delete(),
+                "durationMs" to FieldValue.delete(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("chats").document(chatId)
+                .collection("messages").document(messageId)
+                .update(updates)
+                .await()
+            if (isLatest) {
+                runCatching {
+                    db.collection("chats").document(chatId).update(
+                        mapOf(
+                            "lastMessageText" to deletedPreview.take(500),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
     }

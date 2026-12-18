@@ -200,6 +200,25 @@ class ChatsViewModel(
         }
     }
 
+    fun deleteMessageForMe(chatId: String, messageId: String) {
+        viewModelScope.launch {
+            repository.deleteMessageForMe(chatId, messageId)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun deleteMessageForEveryone(
+        chatId: String,
+        messageId: String,
+        isLatest: Boolean,
+        deletedPreview: String
+    ) {
+        viewModelScope.launch {
+            repository.deleteMessageForEveryone(chatId, messageId, isLatest, deletedPreview)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
     fun deleteOwnMessage(chatId: String, messageId: String) {
         viewModelScope.launch {
             repository.deleteOwnMessage(chatId, messageId)
