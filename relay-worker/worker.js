@@ -49,7 +49,7 @@ class AuthError extends Error {}
 export default {
   async fetch(request, env) {
     if (request.method === "GET") {
-      return jsonResponse({ status: "ok" }, 200);
+      return jsonResponse({ status: "ok", service: "ltb-ai-relay" }, 200);
     }
     if (request.method === "HEAD") {
       return new Response(null, { status: 200, headers: BASE_HEADERS });
