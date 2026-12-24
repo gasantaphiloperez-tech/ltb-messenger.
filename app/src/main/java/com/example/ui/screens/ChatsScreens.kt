@@ -91,6 +91,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -103,7 +104,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.core.LocalAppLanguage
 import com.example.core.LocalAppStrings
-import com.example.core.NotificationHelper
 import com.example.data.model.ChatConversation
 import com.example.data.model.ChatMessage
 import com.example.data.model.PrivateUserProfile
@@ -117,6 +117,7 @@ import com.example.tools.VoiceRecorderPlayer
 import com.example.ui.components.LtbPillBadge
 import com.example.ui.components.MessageActionsDialog
 import com.example.ui.components.MessageStatusTicks
+import com.example.ui.components.SeasonalChatBackdrop
 import com.example.ui.components.SeasonalComposerBox
 import com.example.ui.components.UserAvatar
 import com.example.ui.components.copyTextToClipboard
@@ -133,7 +134,6 @@ fun ChatsListScreen(
     discoverableUsers: List<PublicUserProfile>,
     currentUser: PrivateUserProfile?,
     currentUserId: String,
-    notificationsEnabled: Boolean,
     onSearchChange: (String) -> Unit,
     onOpenChat: (String) -> Unit,
     onStartDirectChat: (PrivateUserProfile, PublicUserProfile) -> Unit,
@@ -142,14 +142,15 @@ fun ChatsListScreen(
     isCreatingChat: Boolean = false,
     initialOpenNewChat: Boolean = false,
     onConsumeInitialNewChat: () -> Unit = {},
-    onClearError: () -> Unit = {}
+    onClearError: () -> Unit = {},
+    seasonalEffectMode: SeasonalEffectMode = SeasonalEffectMode.AUTO
 ) {
+    val activeSeason = remember(seasonalEffectMode) { seasonalEffectMode.resolve() }
     val strings = LocalAppStrings.current
     val context = LocalContext.current
     var showNewDirectDialog by remember { mutableStateOf(false) }
     var showNewGroupDialog by remember { mutableStateOf(false) }
     var showActionMenuDialog by remember { mutableStateOf(false) }
-    var lastNotifiedTimestamp by remember { mutableStateOf(System.currentTimeMillis()) }
 
     LaunchedEffect(initialOpenNewChat) {
         if (initialOpenNewChat) {
@@ -160,28 +161,8 @@ fun ChatsListScreen(
 
     val chats = (chatsState as? UiState.Success)?.data.orEmpty()
 
-    LaunchedEffect(chats) {
-        if (notificationsEnabled && chats.isNotEmpty()) {
-            val latest = chats.firstOrNull()
-            val msgTime = latest?.lastMessageAt?.toDate()?.time ?: 0L
-            if (latest != null &&
-                latest.lastMessageSenderId.isNotBlank() &&
-                latest.lastMessageSenderId != currentUserId &&
-                msgTime > lastNotifiedTimestamp
-            ) {
-                lastNotifiedTimestamp = msgTime
-                val senderName = latest.memberNames[latest.lastMessageSenderId] ?: latest.title
-                NotificationHelper.showIncomingMessageNotification(
-                    context = context,
-                    senderName = senderName,
-                    messagePreview = latest.lastMessageText,
-                    chatId = latest.id
-                )
-            }
-        }
-    }
-
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        SeasonalChatBackdrop(season = activeSeason, subtle = true)
         Column(
             modifier = Modifier
                 .widthIn(max = 760.dp)
@@ -335,7 +316,7 @@ fun ChatsListScreen(
                                         .clip(RoundedCornerShape(16.dp))
                                         .clickable { onOpenChat(chat.id) }
                                         .testTag("chat_item_${chat.id}"),
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(14.dp),
@@ -652,6 +633,7 @@ fun ChatRoomScreen(
     var speakingMessageId by remember { mutableStateOf<String?>(null) }
     var selectedMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var showAttachDialog by remember { mutableStateOf(false) }
+    var isComposerFocused by remember { mutableStateOf(false) }
 
     val voiceHandler = remember(context) { VoiceRecorderPlayer(context) }
     val ttsController = remember(context) { VoiceConversationController(context) }
@@ -776,14 +758,16 @@ fun ChatRoomScreen(
             )
         }
     ) { padding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .consumeWindowInsets(padding)
                 .imePadding()
         ) {
-            Box(modifier = Modifier.weight(1f)) {
+            SeasonalChatBackdrop(season = activeSeason)
+            Column(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.weight(1f)) {
                 when (messagesState) {
                     is UiState.Loading -> {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -822,9 +806,9 @@ fun ChatRoomScreen(
                                             bottomEnd = if (isMine) 4.dp else 16.dp
                                         ),
                                         color = if (isMine) {
-                                            MaterialTheme.colorScheme.primaryContainer
+                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f)
                                         } else {
-                                            MaterialTheme.colorScheme.surface
+                                            MaterialTheme.colorScheme.surface.copy(alpha = 0.93f)
                                         },
                                         tonalElevation = 1.dp,
                                         modifier = Modifier
@@ -1008,7 +992,7 @@ fun ChatRoomScreen(
             ) {
                 SeasonalComposerBox(
                     season = activeSeason,
-                    isActive = messageInput.isNotBlank() || isRecording,
+                    isActive = isComposerFocused || messageInput.isNotBlank() || isRecording,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1124,6 +1108,7 @@ fun ChatRoomScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .padding(horizontal = 2.dp)
+                                    .onFocusChanged { isComposerFocused = it.isFocused }
                                     .testTag("chat_message_input")
                             )
 
@@ -1179,6 +1164,7 @@ fun ChatRoomScreen(
                         }
                     }
                 }
+            }
             }
         }
     }

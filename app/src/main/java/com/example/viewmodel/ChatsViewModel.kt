@@ -41,16 +41,7 @@ class ChatsViewModel(
     private val _isCreatingChat = MutableStateFlow(false)
     val isCreatingChat: StateFlow<Boolean> = _isCreatingChat.asStateFlow()
 
-    val chatsState: StateFlow<UiState<List<ChatConversation>>> = repository.observeChats(currentUserId)
-        .combine(_searchQuery) { chats, query ->
-            val clean = query.trim().lowercase()
-            if (clean.isEmpty()) chats
-            else chats.filter { chat ->
-                chat.title.lowercase().contains(clean) ||
-                    chat.lastMessageText.lowercase().contains(clean) ||
-                    chat.memberNames.values.any { it.lowercase().contains(clean) }
-            }
-        }
+    val rawChatsState: StateFlow<UiState<List<ChatConversation>>> = repository.observeChats(currentUserId)
         .map<List<ChatConversation>, UiState<List<ChatConversation>>> { UiState.Success(it) }
         .catch { error ->
             val firestoreError = generateSequence(error) { it.cause }
@@ -58,6 +49,27 @@ class ChatsViewModel(
                 .firstOrNull()
             if (firestoreError == null && error is CancellationException) throw error
             emit(UiState.Error((firestoreError ?: error).message ?: "Failed to load chats"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = UiState.Loading
+        )
+
+    val chatsState: StateFlow<UiState<List<ChatConversation>>> = rawChatsState
+        .combine(_searchQuery) { state, query ->
+            val clean = query.trim().lowercase()
+            if (clean.isEmpty() || state !is UiState.Success) {
+                state
+            } else {
+                UiState.Success(
+                    state.data.filter { chat ->
+                        chat.title.lowercase().contains(clean) ||
+                            chat.lastMessageText.lowercase().contains(clean) ||
+                            chat.memberNames.values.any { it.lowercase().contains(clean) }
+                    }
+                )
+            }
         }
         .stateIn(
             scope = viewModelScope,

@@ -38,6 +38,8 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -53,6 +55,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -508,16 +511,56 @@ fun PdfGeneratorToolScreen(
 fun DocumentReaderToolScreen(
     aiState: AiStreamState,
     onAnalyzeWithAi: (String, AppLanguage, android.graphics.Bitmap?) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onAnalyzeMediaWithAi: ((String, AppLanguage, android.graphics.Bitmap?, String?, String?) -> Unit)? = null
 ) {
     val strings = LocalAppStrings.current
     val language = LocalAppLanguage.current
     val context = LocalContext.current
+    val isFrench = language == AppLanguage.FR
 
+    var attachedPhoto by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var attachedPhotoName by remember { mutableStateOf<String?>(null) }
+    var inspectedAudio by remember { mutableStateOf<com.example.tools.InspectedAudioResult?>(null) }
     var parsedDoc by remember { mutableStateOf<ParsedDocumentResult?>(null) }
     var customQuestion by remember { mutableStateOf("") }
 
-    val picker = rememberLauncherForActivityResult(
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val bmp = DocumentGenerators.decodeUriToBitmap(context, uri)
+            if (bmp != null) {
+                attachedPhoto = bmp
+                attachedPhotoName = "photo_${System.currentTimeMillis() % 10000}.jpg"
+            } else {
+                Toast.makeText(
+                    context,
+                    if (isFrench) "Impossible de lire cette photo." else "Could not read photo.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    val audioPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val result = com.example.tools.EnvironmentMediaHelper.inspectAudioUri(context, uri)
+            if (result != null) {
+                inspectedAudio = result
+            } else {
+                Toast.makeText(
+                    context,
+                    if (isFrench) "Impossible d'analyser ce fichier audio." else "Could not read audio file.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    val docPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
@@ -525,7 +568,45 @@ fun DocumentReaderToolScreen(
         }
     }
 
-    ToolScaffold(title = strings.toolDocReader, onBack = onBack) { padding ->
+    val hasAnyItem = attachedPhoto != null || inspectedAudio != null || parsedDoc != null
+    val activeBitmap = attachedPhoto ?: parsedDoc?.firstPagePreview
+
+    fun buildEnvironmentContext(): String = buildString {
+        if (attachedPhoto != null) {
+            appendLine("[PHOTO JOINTE] : ${attachedPhotoName ?: "image.jpg"} (${attachedPhoto!!.width}x${attachedPhoto!!.height} px)")
+        }
+        inspectedAudio?.let { audio ->
+            appendLine("[MUSIQUE / AUDIO JOINT] : ${audio.fileName}")
+            if (audio.title.isNotBlank()) appendLine("- Titre : ${audio.title}")
+            if (audio.artist.isNotBlank()) appendLine("- Artiste : ${audio.artist}")
+            if (audio.album.isNotBlank()) appendLine("- Album : ${audio.album}")
+            if (audio.durationMs > 0L) appendLine("- Durée : ${com.example.tools.EnvironmentMediaHelper.formatDuration(audio.durationMs)}")
+            if (audio.bitrateBps > 0L) appendLine("- Débit : ${audio.bitrateBps / 1000L} kbps")
+            appendLine("- Taille : ${com.example.tools.EnvironmentMediaHelper.formatSize(audio.sizeBytes)}")
+            if (audio.tooLargeForInlineUpload) {
+                appendLine("- Note : Fichier audio volumineux (>2.9 Mo), analyse basée sur ses métadonnées.")
+            }
+        }
+        parsedDoc?.let { doc ->
+            appendLine("[FICHIER JOINT] : ${doc.fileName} (${doc.pageCount} page(s), ${com.example.tools.EnvironmentMediaHelper.formatSize(doc.sizeBytes)})")
+            appendLine(doc.extractedText.take(10000))
+        }
+    }
+
+    fun triggerAnalysis(instruction: String) {
+        val fullPrompt = "$instruction\n\n${buildEnvironmentContext()}".trim()
+        val audio = inspectedAudio
+        if (onAnalyzeMediaWithAi != null) {
+            onAnalyzeMediaWithAi(fullPrompt, language, activeBitmap, audio?.audioBase64, audio?.mimeType)
+        } else {
+            onAnalyzeWithAi(fullPrompt, language, activeBitmap)
+        }
+    }
+
+    ToolScaffold(
+        title = if (isFrench) "Examinateur d'environnement" else strings.toolDocReader,
+        onBack = onBack
+    ) { padding ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -533,42 +614,236 @@ fun DocumentReaderToolScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Header banner
             item {
-                Button(
-                    onClick = {
-                        picker.launch(
-                            arrayOf(
-                                "application/pdf",
-                                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                "text/plain",
-                                "text/csv"
-                            )
-                        )
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("reader_pick_doc_btn")
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Filled.FolderOpen, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(strings.pickDocumentButton)
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = if (isFrench) "Analyse autonome rapide" else "Fast Autonomous Examiner",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            text = if (isFrench) {
+                                "Ajoute des photos, des musiques ou des fichiers ci-dessous pour les examiner en un seul clic avec LTB IA."
+                            } else {
+                                "Add photos, music/audio, or documents below to inspect them autonomously with LTB AI."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
                 }
             }
 
+            // 3 dedicated media slots: Photos, Music, Files
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ExaminerSlotCard(
+                        title = if (isFrench) "Photo" else "Photo",
+                        subtitle = if (attachedPhoto != null) "1 ajoutée" else if (isFrench) "Ajouter" else "Add",
+                        icon = androidx.compose.material.icons.Icons.Filled.Image,
+                        hasItem = attachedPhoto != null,
+                        onClick = {
+                            photoPicker.launch(
+                                androidx.activity.result.PickVisualMediaRequest(
+                                    ActivityResultContracts.PickVisualMedia.ImageOnly
+                                )
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("reader_pick_photo_btn")
+                    )
+                    ExaminerSlotCard(
+                        title = if (isFrench) "Musique" else "Music",
+                        subtitle = if (inspectedAudio != null) "1 ajoutée" else if (isFrench) "Ajouter" else "Add",
+                        icon = androidx.compose.material.icons.Icons.Filled.GraphicEq,
+                        hasItem = inspectedAudio != null,
+                        onClick = {
+                            audioPicker.launch(arrayOf("audio/*"))
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("reader_pick_audio_btn")
+                    )
+                    ExaminerSlotCard(
+                        title = if (isFrench) "Fichier" else "File",
+                        subtitle = if (parsedDoc != null) "1 ajouté" else if (isFrench) "Ajouter" else "Add",
+                        icon = Icons.Filled.FolderOpen,
+                        hasItem = parsedDoc != null,
+                        onClick = {
+                            docPicker.launch(
+                                arrayOf(
+                                    "application/pdf",
+                                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                    "text/plain",
+                                    "text/csv",
+                                    "application/json",
+                                    "text/markdown"
+                                )
+                            )
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("reader_pick_doc_btn")
+                    )
+                }
+            }
+
+            // Attached Photo preview
+            attachedPhoto?.let { bmp ->
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = attachedPhotoName ?: "Photo",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = {
+                                    attachedPhoto = null
+                                    attachedPhotoName = null
+                                }) {
+                                    Text(if (isFrench) "Retirer" else "Remove")
+                                }
+                            }
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = attachedPhotoName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(180.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                            )
+                            Text(
+                                text = "${bmp.width} × ${bmp.height} px",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Attached Audio/Music preview
+            inspectedAudio?.let { audio ->
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = androidx.compose.material.icons.Icons.Filled.GraphicEq,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = audio.title.ifBlank { audio.fileName },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                                val meta = buildList {
+                                    if (audio.artist.isNotBlank()) add(audio.artist)
+                                    if (audio.durationMs > 0L) add(com.example.tools.EnvironmentMediaHelper.formatDuration(audio.durationMs))
+                                    if (audio.bitrateBps > 0L) add("${audio.bitrateBps / 1000L} kbps")
+                                    add(com.example.tools.EnvironmentMediaHelper.formatSize(audio.sizeBytes))
+                                }.joinToString(" • ")
+                                Text(
+                                    text = meta,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (audio.tooLargeForInlineUpload) {
+                                    Text(
+                                        text = if (isFrench) "Audio > 2.9 Mo : inspection des métadonnées" else "Audio > 2.9 MB: metadata inspection",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.tertiary
+                                    )
+                                }
+                            }
+                            TextButton(onClick = { inspectedAudio = null }) {
+                                Text(if (isFrench) "Retirer" else "Remove")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Attached Document preview
             parsedDoc?.let { doc ->
                 item {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                     ) {
                         Column(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(doc.fileName, style = MaterialTheme.typography.titleMedium)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = doc.fileName,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(onClick = { parsedDoc = null }) {
+                                    Text(if (isFrench) "Retirer" else "Remove")
+                                }
+                            }
                             Text(
-                                text = "${doc.pageCount} page(s) • ${doc.sizeBytes / 1024} KB",
+                                text = "${doc.pageCount} page(s) • ${com.example.tools.EnvironmentMediaHelper.formatSize(doc.sizeBytes)}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -579,52 +854,87 @@ fun DocumentReaderToolScreen(
                                     contentScale = ContentScale.FillWidth,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(220.dp)
+                                        .height(180.dp)
                                         .clip(RoundedCornerShape(12.dp))
                                 )
                             }
                             Text(
-                                text = doc.extractedText.take(1200),
-                                style = MaterialTheme.typography.bodySmall
+                                text = doc.extractedText.take(600),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
                 }
+            }
+
+            // Autonomous One-Tap Examine button & Quick Actions
+            if (hasAnyItem) {
+                item {
+                    Button(
+                        onClick = {
+                            triggerAnalysis(
+                                if (isFrench) {
+                                    "Fais un examen autonome complet, clair et réaliste de tous les éléments ci-dessous (photo, audio/musique et/ou fichier) : 1) Diagnostic rapide de ce que tu vois/entends/lis, 2) Détails importants et anomalies éventuelles, 3) Résumé structuré et recommandations pratiques."
+                                } else {
+                                    "Run a fast, thorough autonomous examination of all attached items (photo, audio/music, and/or document): 1) Quick diagnostic, 2) Key details and notable observations, 3) Clear summary and next steps."
+                                }
+                            )
+                        },
+                        enabled = aiState !is AiStreamState.Loading,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("reader_auto_examine_btn")
+                    ) {
+                        Icon(Icons.Filled.AutoAwesome, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(if (isFrench) "Examiner tout automatiquement" else "Auto-examine everything")
+                    }
+                }
 
                 item {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         FilledTonalButton(
                             onClick = {
-                                onAnalyzeWithAi(
-                                    "Résume clairement ce document (${doc.fileName}) :\n${doc.extractedText}",
-                                    language,
-                                    doc.firstPagePreview
-                                )
+                                triggerAnalysis("Résume clairement et professionnellement ces éléments :")
                             }
                         ) {
                             Text(strings.summarizeDoc)
                         }
                         FilledTonalButton(
                             onClick = {
-                                onAnalyzeWithAi(
-                                    "Extrais les points clés et formules essentielles de ce document (${doc.fileName}) :\n${doc.extractedText}",
-                                    language,
-                                    doc.firstPagePreview
-                                )
+                                triggerAnalysis("Extrais les points clés, formules, données ou paroles/thèmes essentiels :")
                             }
                         ) {
                             Text(strings.keyPointsDoc)
                         }
                         FilledTonalButton(
                             onClick = {
-                                onAnalyzeWithAi(
-                                    "Crée un quiz d'examen de 5 questions avec corrigé basé sur ce document (${doc.fileName}) :\n${doc.extractedText}",
-                                    language,
-                                    doc.firstPagePreview
-                                )
+                                triggerAnalysis("Crée un quiz de révision de 5 questions avec corrigé détaillé basé sur ces éléments :")
                             }
                         ) {
                             Text(strings.quizFromDoc)
+                        }
+                        if (attachedPhoto != null) {
+                            FilledTonalButton(
+                                onClick = {
+                                    triggerAnalysis("Décris précisément la photo, lis tout texte visible, identifie les objets/schémas ou exercices et explique comment les résoudre si pertinent :")
+                                }
+                            ) {
+                                Text(if (isFrench) "Analyser photo" else "Inspect photo")
+                            }
+                        }
+                        if (inspectedAudio != null) {
+                            FilledTonalButton(
+                                onClick = {
+                                    triggerAnalysis("Examine ce fichier audio/musique : genre, ambiance, tempo estimé, instruments ou voix entendus, résumé du contenu audio et qualité technique :")
+                                }
+                            ) {
+                                Text(if (isFrench) "Analyser musique" else "Inspect audio")
+                            }
                         }
                     }
                 }
@@ -638,20 +948,21 @@ fun DocumentReaderToolScreen(
                         OutlinedTextField(
                             value = customQuestion,
                             onValueChange = { customQuestion = it },
-                            placeholder = { Text(strings.aiAskPlaceholder) },
-                            modifier = Modifier.weight(1f)
+                            placeholder = {
+                                Text(if (isFrench) "Pose une question précise..." else strings.aiAskPlaceholder)
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("reader_custom_question_input")
                         )
                         Button(
                             onClick = {
                                 if (customQuestion.isNotBlank()) {
-                                    onAnalyzeWithAi(
-                                        "Document (${doc.fileName}) :\n${doc.extractedText}\n\nQuestion: $customQuestion",
-                                        language,
-                                        doc.firstPagePreview
-                                    )
+                                    triggerAnalysis("Question de l'utilisateur : $customQuestion")
                                 }
                             },
-                            enabled = customQuestion.isNotBlank()
+                            enabled = customQuestion.isNotBlank() && aiState !is AiStreamState.Loading,
+                            modifier = Modifier.testTag("reader_send_question_btn")
                         ) {
                             Icon(Icons.Filled.AutoAwesome, contentDescription = null)
                         }
@@ -667,11 +978,82 @@ fun DocumentReaderToolScreen(
 }
 
 @Composable
+private fun ExaminerSlotCard(
+    title: String,
+    subtitle: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    hasItem: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = if (hasItem) {
+            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        border = androidx.compose.foundation.BorderStroke(
+            width = if (hasItem) 1.5.dp else 1.dp,
+            color = if (hasItem) {
+                MaterialTheme.colorScheme.secondary
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            }
+        ),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 14.dp, horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (hasItem) {
+                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f)
+                } else {
+                    MaterialTheme.colorScheme.primaryContainer
+                },
+                modifier = Modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = title,
+                        tint = if (hasItem) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (hasItem) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
 fun ApkBuilderToolScreen(onBack: () -> Unit) {
     val strings = LocalAppStrings.current
+    val language = LocalAppLanguage.current
+    val isFrench = language == AppLanguage.FR
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val apkInfo = remember(context) { DocumentGenerators.inspectInstalledApk(context) }
+    val relayConfigured = com.example.BuildConfig.LTB_AI_RELAY_URL.isNotBlank()
+    val abis = remember { android.os.Build.SUPPORTED_ABIS.joinToString(", ") }
+    val isDebugBuild = com.example.BuildConfig.DEBUG
 
     val saveApkLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/vnd.android.package-archive")
@@ -684,16 +1066,18 @@ fun ApkBuilderToolScreen(onBack: () -> Unit) {
     }
 
     val gradleCommands = """
-        # 1. Build Debug APK (signed with debug.keystore)
+        # 1. APK Debug (test rapide)
         gradle :app:assembleDebug
 
-        # 2. Build Release APK / App Bundle (.aab)
+        # 2. APK Release signé (partage / sideload)
         gradle :app:assembleRelease
+
+        # 3. Android App Bundle (Play Store)
         gradle :app:bundleRelease
 
-        # Output location:
-        # app/build/outputs/apk/debug/app-debug.apk
+        # Sorties :
         # app/build/outputs/apk/release/app-release.apk
+        # app/build/outputs/bundle/release/app-release.aab
     """.trimIndent()
 
     ToolScaffold(title = strings.toolApkBuilder, onBack = onBack) { padding ->
@@ -709,22 +1093,76 @@ fun ApkBuilderToolScreen(onBack: () -> Unit) {
             ) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (isFrench) "Environnement APK actif" else "Active APK Environment",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isDebugBuild) {
+                                    MaterialTheme.colorScheme.tertiaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.secondaryContainer
+                                }
+                            ) {
+                                Text(
+                                    text = if (isDebugBuild) "DEBUG" else "RELEASE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        Text("Package : ${apkInfo.packageName}", style = MaterialTheme.typography.bodySmall)
+                        Text("Version : ${apkInfo.versionName} (code ${apkInfo.versionCode})", style = MaterialTheme.typography.bodySmall)
+                        Text("Android SDK : min ${apkInfo.minSdk} / target ${apkInfo.targetSdk}", style = MaterialTheme.typography.bodySmall)
+                        Text("Architectures : $abis", style = MaterialTheme.typography.bodySmall)
                         Text(
-                            text = "APK Build actif inspecté",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            "Taille APK : ${com.example.tools.EnvironmentMediaHelper.formatSize(apkInfo.apkSizeBytes)}",
+                            style = MaterialTheme.typography.bodySmall
                         )
-                        Text("Package: ${apkInfo.packageName}", style = MaterialTheme.typography.bodySmall)
-                        Text("Version: ${apkInfo.versionName} (${apkInfo.versionCode})", style = MaterialTheme.typography.bodySmall)
-                        Text("SDK: min ${apkInfo.minSdk} / target ${apkInfo.targetSdk}", style = MaterialTheme.typography.bodySmall)
-                        Text("Taille APK: ${apkInfo.apkSizeBytes / (1024 * 1024).coerceAtLeast(1)} MB (${apkInfo.apkSizeBytes / 1024} KB)", style = MaterialTheme.typography.bodySmall)
-                        Text("SHA-256: ${apkInfo.sha256Signature.take(47)}…", style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            text = if (relayConfigured) {
+                                "Relais IA Cloudflare : configuré (prêt)"
+                            } else {
+                                "Relais IA Cloudflare : non configuré"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (relayConfigured) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "SHA-256 : ${apkInfo.sha256Signature.take(44)}…",
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(apkInfo.sha256Signature))
+                                    Toast.makeText(context, "SHA-256 copié", Toast.LENGTH_SHORT).show()
+                                }
+                            ) {
+                                Icon(Icons.Filled.ContentCopy, contentDescription = "Copier SHA-256", modifier = Modifier.size(18.dp))
+                            }
+                        }
                     }
                 }
 
@@ -765,6 +1203,38 @@ fun ApkBuilderToolScreen(onBack: () -> Unit) {
 
                 Card(
                     modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = if (isFrench) "Compilation automatique GitHub Actions" else "GitHub Actions Cloud Build",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = if (isFrench) {
+                                "1. Pousse les fichiers du projet sur GitHub (branche main).\n" +
+                                    "2. Ouvre l'onglet Actions → Build LTB Messenger APK.\n" +
+                                    "3. Télécharge l'artefact LTB-Messenger-Release-APK directement sur ton téléphone.\n" +
+                                    "4. Un résumé complet (taille, version, SHA-1 & SHA-256) s'affiche automatiquement."
+                            } else {
+                                "1. Push project files to GitHub (main branch).\n" +
+                                    "2. Open Actions → Build LTB Messenger APK.\n" +
+                                    "3. Download the LTB-Messenger-Release-APK artifact.\n" +
+                                    "4. A full summary (size, version, SHA-1 & SHA-256) is generated automatically."
+                            },
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
                 ) {
                     Column(
@@ -776,7 +1246,11 @@ fun ApkBuilderToolScreen(onBack: () -> Unit) {
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Processus réel de compilation Gradle", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = if (isFrench) "Commandes Gradle locales" else "Local Gradle commands",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
                             IconButton(onClick = { clipboard.setText(AnnotatedString(gradleCommands)) }) {
                                 Icon(Icons.Filled.ContentCopy, contentDescription = "Copy")
                             }
@@ -804,25 +1278,29 @@ private fun AiToolOutputCard(aiState: AiStreamState) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(vertical = 6.dp)
+                modifier = Modifier.padding(vertical = 8.dp)
             ) {
                 CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                Text("LTB AI...", style = MaterialTheme.typography.bodySmall)
+                Text("LTB IA analyse…", style = MaterialTheme.typography.bodySmall)
             }
         }
         is AiStreamState.Success -> {
             val ctx = androidx.compose.ui.platform.LocalContext.current
             val appStrings = com.example.core.LocalAppStrings.current
             Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = androidx.compose.foundation.BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.outlineVariant
+                ),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 6.dp)) {
                     SelectionContainer {
-                        Text(
+                        com.example.ui.components.RichAiMessageContent(
                             text = aiState.text,
-                            style = MaterialTheme.typography.bodyMedium,
+                            isStreaming = false,
                             modifier = Modifier.padding(end = 8.dp)
                         )
                     }
@@ -832,7 +1310,10 @@ private fun AiToolOutputCard(aiState: AiStreamState) {
                     ) {
                         IconButton(
                             onClick = {
-                                com.example.ui.components.copyTextToClipboard(ctx, aiState.text)
+                                com.example.ui.components.copyTextToClipboard(
+                                    ctx,
+                                    com.example.ui.components.cleanMarkdownForCopy(aiState.text)
+                                )
                                 Toast.makeText(ctx, appStrings.copiedMessage, Toast.LENGTH_SHORT).show()
                             },
                             modifier = Modifier.testTag("tool_ai_output_copy_btn")

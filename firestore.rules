@@ -38,6 +38,14 @@ service cloud.firestore {
     function isValidPrivateUserProfile(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             (!('firstName' in data) || (data.firstName is string && data.firstName.size() <= 50)) &&
+             (!('lastName' in data) || (data.lastName is string && data.lastName.size() <= 50)) &&
+             (!('age' in data) || (data.age is int && data.age >= 10 && data.age <= 120)) &&
+             (!('address' in data) || (data.address is string && data.address.size() <= 160)) &&
+             (!('phone' in data) || (data.phone is string && data.phone.size() <= 32)) &&
+             (!('className' in data) || (data.className is string && data.className.size() <= 60)) &&
+             (!('studentId' in data) || (data.studentId is string && data.studentId.size() <= 40)) &&
+             (!('schoolName' in data) || (data.schoolName is string && data.schoolName.size() <= 100)) &&
              (!('email' in data) || (data.email is string && data.email.size() <= 120)) &&
              (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
              (!('bio' in data) || (data.bio is string && data.bio.size() <= 240)) &&
@@ -55,8 +63,24 @@ service cloud.firestore {
              (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
              (!('bio' in data) || (data.bio is string && data.bio.size() <= 240)) &&
              (!('roleLabel' in data) || (data.roleLabel is string && data.roleLabel.size() <= 60)) &&
+             (!('className' in data) || (data.className is string && data.className.size() <= 60)) &&
+             (!('schoolName' in data) || (data.schoolName is string && data.schoolName.size() <= 100)) &&
              data.discoverable is bool &&
              data.online is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidSchoolAnnouncement(data) {
+      return data.authorId is string && data.authorId.size() >= 1 && data.authorId.size() <= 128 &&
+             data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+             data.authorRole is string && data.authorRole.size() <= 40 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.body is string && data.body.size() >= 1 && data.body.size() <= 3000 &&
+             data.category in ['URGENT', 'EXAMENS', 'EMPLOI_DU_TEMPS', 'ADMINISTRATION', 'EVENEMENT', 'COURS'] &&
+             data.targetClass is string && data.targetClass.size() <= 60 &&
+             data.pinned is bool &&
+             data.verifiedOfficial is bool &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -127,7 +151,7 @@ service cloud.firestore {
                        request.auth.uid == userId &&
                        incoming().userId == request.auth.uid &&
                        incoming().keys().hasAll(['userId', 'displayName', 'preferredLanguage', 'themeMode', 'notificationsEnabled', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'bio', 'preferredLanguage', 'themeMode', 'notificationsEnabled', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'firstName', 'lastName', 'age', 'address', 'phone', 'className', 'studentId', 'schoolName', 'email', 'photoUrl', 'bio', 'preferredLanguage', 'themeMode', 'notificationsEnabled', 'createdAt', 'updatedAt']) &&
                        isValidPrivateUserProfile(incoming());
 
       allow update: if isSignedIn() &&
@@ -136,7 +160,7 @@ service cloud.firestore {
                        isValidPrivateUserProfile(incoming()) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'bio', 'preferredLanguage', 'themeMode', 'notificationsEnabled', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'firstName', 'lastName', 'age', 'address', 'phone', 'className', 'studentId', 'schoolName', 'email', 'photoUrl', 'bio', 'preferredLanguage', 'themeMode', 'notificationsEnabled', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
 
@@ -204,7 +228,7 @@ service cloud.firestore {
                        request.auth.uid == userId &&
                        incoming().userId == request.auth.uid &&
                        incoming().keys().hasAll(['userId', 'displayName', 'searchName', 'discoverable', 'online', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'searchName', 'photoUrl', 'bio', 'roleLabel', 'discoverable', 'online', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'searchName', 'photoUrl', 'bio', 'roleLabel', 'className', 'schoolName', 'discoverable', 'online', 'createdAt', 'updatedAt']) &&
                        isValidPublicUserProfile(incoming());
 
       allow update: if isSignedIn() &&
@@ -213,7 +237,7 @@ service cloud.firestore {
                        isValidPublicUserProfile(incoming()) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'searchName', 'photoUrl', 'bio', 'roleLabel', 'discoverable', 'online', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'searchName', 'photoUrl', 'bio', 'roleLabel', 'className', 'schoolName', 'discoverable', 'online', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
     }
@@ -310,6 +334,33 @@ service cloud.firestore {
                          existing().senderId == request.auth.uid &&
                          request.auth.uid in existing().memberUids;
       }
+    }
+
+    // 7. Lycée Technique de Bangui Shared Announcements Board
+    match /announcements/{announcementId} {
+      allow get: if isSignedIn() && isValidId(announcementId);
+      allow list: if isSignedIn();
+
+      allow create: if isSignedIn() &&
+                       isValidId(announcementId) &&
+                       incoming().authorId == request.auth.uid &&
+                       incoming().verifiedOfficial == false &&
+                       incoming().keys().hasAll(['authorId', 'authorName', 'authorRole', 'title', 'body', 'category', 'targetClass', 'pinned', 'verifiedOfficial', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['authorId', 'authorName', 'authorRole', 'title', 'body', 'category', 'targetClass', 'pinned', 'verifiedOfficial', 'createdAt', 'updatedAt']) &&
+                       isValidSchoolAnnouncement(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(announcementId) &&
+                       existing().authorId == request.auth.uid &&
+                       isValidSchoolAnnouncement(incoming()) &&
+                       incoming().authorId == existing().authorId &&
+                       incoming().verifiedOfficial == existing().verifiedOfficial &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'category', 'targetClass', 'authorRole', 'pinned', 'updatedAt']);
+
+      allow delete: if isSignedIn() &&
+                       isValidId(announcementId) &&
+                       existing().authorId == request.auth.uid;
     }
   }
 }

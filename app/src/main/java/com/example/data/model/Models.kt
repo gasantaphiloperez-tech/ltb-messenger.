@@ -39,6 +39,14 @@ data class PrivateUserProfile(
     @DocumentId val id: String = "",
     val userId: String = "",
     val displayName: String = "",
+    val firstName: String = "",
+    val lastName: String = "",
+    val age: Int? = null,
+    val address: String = "",
+    val phone: String = "",
+    val className: String = "",
+    val studentId: String = "",
+    val schoolName: String = "",
     val email: String? = null,
     val photoUrl: String? = null,
     val bio: String = "",
@@ -59,6 +67,8 @@ data class PublicUserProfile(
     val photoUrl: String? = null,
     val bio: String = "",
     val roleLabel: String = "",
+    val className: String = "",
+    val schoolName: String = "",
     val discoverable: Boolean = true,
     val online: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -198,3 +208,78 @@ enum class SeasonalEffectMode(val storageKey: String) {
             entries.firstOrNull { it.storageKey == key } ?: AUTO
     }
 }
+
+enum class AppAccentPalette(val storageKey: String) {
+    COBALT("cobalt"),
+    EMERALD("emerald"),
+    INDIGO("indigo"),
+    ROSE("rose"),
+    AMBER("amber"),
+    TEAL("teal"),
+    SLATE("slate");
+
+    companion object {
+        fun fromKey(key: String?): AppAccentPalette =
+            entries.firstOrNull { it.storageKey == key } ?: COBALT
+    }
+}
+
+enum class AppFontStyle(val storageKey: String) {
+    MODERN("modern"),
+    ROUNDED("rounded"),
+    EDITORIAL("editorial"),
+    MINIMAL("minimal"),
+    MONO("mono");
+
+    companion object {
+        fun fromKey(key: String?): AppFontStyle =
+            entries.firstOrNull { it.storageKey == key } ?: MODERN
+    }
+}
+
+enum class AppWallpaperStyle(val storageKey: String) {
+    SEASONAL("seasonal"),
+    AURORA("aurora"),
+    STARRY_NIGHT("starry_night"),
+    GEOMETRIC("geometric"),
+    STUDY_GRID("study_grid"),
+    SOFT_GRADIENT("soft_gradient"),
+    MINIMAL("minimal");
+
+    companion object {
+        fun fromKey(key: String?): AppWallpaperStyle =
+            entries.firstOrNull { it.storageKey == key } ?: SEASONAL
+    }
+}
+
+enum class AnnouncementCategory(val storageKey: String) {
+    URGENT("URGENT"),
+    EXAMS("EXAMENS"),
+    SCHEDULE("EMPLOI_DU_TEMPS"),
+    ADMIN("ADMINISTRATION"),
+    EVENT("EVENEMENT"),
+    COURSE("COURS");
+
+    companion object {
+        fun fromKey(key: String?): AnnouncementCategory =
+            entries.firstOrNull { it.storageKey.equals(key, ignoreCase = true) } ?: ADMIN
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class SchoolAnnouncement(
+    @DocumentId val id: String = "",
+    val authorId: String = "",
+    val authorName: String = "",
+    val authorRole: String = "Élève",
+    val title: String = "",
+    val body: String = "",
+    val category: String = AnnouncementCategory.ADMIN.storageKey,
+    val targetClass: String = "Toutes classes",
+    val pinned: Boolean = false,
+    val verifiedOfficial: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+

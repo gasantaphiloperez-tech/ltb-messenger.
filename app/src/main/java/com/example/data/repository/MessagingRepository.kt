@@ -470,21 +470,50 @@ class MessagingRepository(
         bio: String,
         roleLabel: String,
         photoUrl: String?,
-        discoverable: Boolean
+        discoverable: Boolean,
+        firstName: String = "",
+        lastName: String = "",
+        age: Int? = null,
+        address: String = "",
+        phone: String = "",
+        className: String = "",
+        studentId: String = "",
+        schoolName: String = ""
     ): Result<Unit> {
         return try {
             val uid = requireUserId()
             check(uid == userId) { "Cross-user update rejected" }
-            val cleanName = displayName.trim().take(80)
+            val cleanFirst = firstName.trim().take(50)
+            val cleanLast = lastName.trim().take(50)
+            val derivedDisplay = listOf(cleanFirst, cleanLast).filter { it.isNotEmpty() }.joinToString(" ")
+            val cleanName = displayName.trim().ifBlank { derivedDisplay }.take(80)
             require(cleanName.isNotEmpty()) { "Display name required" }
             val cleanBio = bio.trim().take(240)
             val cleanRole = roleLabel.trim().take(60)
+            val cleanAddress = address.trim().take(160)
+            val cleanPhone = phone.trim().take(32)
+            val cleanClass = className.trim().take(60)
+            val cleanStudentId = studentId.trim().take(40)
+            val cleanSchool = schoolName.trim().take(100)
+            val validAge = age?.takeIf { it in 10..120 }
 
             val privateUpdates = mutableMapOf<String, Any>(
                 "displayName" to cleanName,
+                "firstName" to cleanFirst,
+                "lastName" to cleanLast,
+                "address" to cleanAddress,
+                "phone" to cleanPhone,
+                "className" to cleanClass,
+                "studentId" to cleanStudentId,
+                "schoolName" to cleanSchool,
                 "bio" to cleanBio,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (validAge != null) {
+                privateUpdates["age"] = validAge
+            } else {
+                privateUpdates["age"] = FieldValue.delete()
+            }
             if (photoUrl != null) {
                 privateUpdates["photoUrl"] = photoUrl.take(500)
             }
@@ -495,6 +524,8 @@ class MessagingRepository(
                 "searchName" to cleanName.lowercase(),
                 "bio" to cleanBio,
                 "roleLabel" to cleanRole,
+                "className" to cleanClass,
+                "schoolName" to cleanSchool,
                 "discoverable" to discoverable,
                 "updatedAt" to FieldValue.serverTimestamp()
             )

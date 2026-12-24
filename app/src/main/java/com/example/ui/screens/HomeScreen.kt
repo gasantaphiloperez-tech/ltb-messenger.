@@ -32,10 +32,14 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Calculate
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.ElectricBolt
 import androidx.compose.material.icons.filled.ManageSearch
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Plagiarism
+import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -61,11 +65,13 @@ import com.example.R
 import com.example.core.LocalAppStrings
 import com.example.data.model.ChatConversation
 import com.example.data.model.PrivateUserProfile
+import com.example.data.model.SchoolAnnouncement
 import com.example.data.model.UiState
 import com.example.ui.components.LtbBrandMark
 import com.example.ui.components.UserAvatar
 
 enum class AppToolRoute(val route: String) {
+    CIRCUIT_SIM("tool_circuit_sim"),
     CALCULATOR("tool_calculator"),
     WORD_GEN("tool_word"),
     PDF_GEN("tool_pdf"),
@@ -81,13 +87,16 @@ fun HomeScreen(
     onOpenChats: () -> Unit,
     onOpenChatRoom: (String) -> Unit,
     onOpenAi: (openSearch: Boolean) -> Unit,
-    onOpenTool: (AppToolRoute) -> Unit
+    onOpenTool: (AppToolRoute) -> Unit,
+    onOpenAnnouncements: () -> Unit = {},
+    latestAnnouncements: List<SchoolAnnouncement> = emptyList()
 ) {
     val strings = LocalAppStrings.current
     val userName = profile?.displayName?.ifBlank { "LTB" } ?: "LTB"
     val recentChats = (chatsState as? UiState.Success)?.data.orEmpty().take(3)
 
     val tools = listOf(
+        Triple(AppToolRoute.CIRCUIT_SIM, "Simulateur Électrique", Icons.Filled.ElectricBolt),
         Triple(AppToolRoute.CALCULATOR, strings.toolCalculator, Icons.Filled.Calculate),
         Triple(AppToolRoute.WORD_GEN, strings.toolWordGen, Icons.Filled.Description),
         Triple(AppToolRoute.PDF_GEN, strings.toolPdfGen, Icons.Filled.PictureAsPdf),
@@ -225,6 +234,100 @@ fun HomeScreen(
                     Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(strings.newMessageAction)
+                }
+            }
+
+            // Lycée Technique de Bangui Information Hub Entry Card
+            item {
+                Surface(
+                    onClick = onOpenAnnouncements,
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_ltb_announcements_btn")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Filled.School,
+                                        contentDescription = "Infos Lycée Technique de Bangui"
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Infos Lycée Technique de Bangui",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Text(
+                                    text = "Annonces, examens, notes de service & partage d’informations",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Filled.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                        if (latestAnnouncements.isNotEmpty()) {
+                            latestAnnouncements.take(2).forEach { ann ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (ann.verifiedOfficial) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Verified,
+                                                contentDescription = "Officiel",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = ann.title,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${ann.targetClass} • ${ann.authorName}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

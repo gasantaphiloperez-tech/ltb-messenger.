@@ -202,9 +202,19 @@ class UserProfileBootstrapRepository(
             val privateRef = db.collection("users").document(uid)
             val privateSnap = privateRef.get().await()
             if (!privateSnap.exists()) {
+                val parts = displayName.trim().split(Regex("\\s+"), limit = 2)
+                val initialFirstName = parts.firstOrNull().orEmpty().take(50)
+                val initialLastName = parts.getOrNull(1).orEmpty().take(50)
                 val privatePayload = mapOf(
                     "userId" to uid,
                     "displayName" to displayName,
+                    "firstName" to initialFirstName,
+                    "lastName" to initialLastName,
+                    "address" to "",
+                    "phone" to "",
+                    "className" to "",
+                    "studentId" to "",
+                    "schoolName" to "Lycée Technique de Bangui",
                     "email" to email,
                     "photoUrl" to photoUrl,
                     "bio" to "Étudiant sur LTB Messenger",
@@ -233,6 +243,8 @@ class UserProfileBootstrapRepository(
                     "photoUrl" to photoUrl,
                     "bio" to "Disponible sur LTB Messenger",
                     "roleLabel" to "Étudiant",
+                    "className" to "",
+                    "schoolName" to "Lycée Technique de Bangui",
                     "discoverable" to true,
                     "online" to true,
                     "createdAt" to FieldValue.serverTimestamp(),

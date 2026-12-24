@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.Log
 import com.example.BuildConfig
@@ -21,8 +22,10 @@ import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.ImagePart
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.ResponseModality
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.content
@@ -92,6 +95,21 @@ class AiRepository(
             .build()
     }
 
+    private val relayImageClient by lazy {
+        relayClient.newBuilder()
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val imageModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-nano-banana-2.1",
+            generationConfig = generationConfig {
+                responseModalities = listOf(ResponseModality.IMAGE)
+            }
+        )
+    }
+
     private val directGeminiClient by lazy {
         DirectGeminiClient(
             persistedRouteProvider = persistedRouteProvider,
@@ -116,7 +134,9 @@ class AiRepository(
     private suspend fun callRelayEndpoint(
         relayUrl: String,
         prompt: String,
-        attachedImage: Bitmap?
+        attachedImage: Bitmap?,
+        audioBase64: String? = null,
+        audioMimeType: String? = null
     ): String {
         val user = auth.currentUser
             ?: throw IllegalStateException("User must be signed in with Google before using LTB AI.")
@@ -133,6 +153,10 @@ class AiRepository(
                 }
                 put("imageBase64", Base64.encodeToString(jpegBytes, Base64.NO_WRAP))
                 put("imageMimeType", "image/jpeg")
+            }
+            if (!audioBase64.isNullOrBlank()) {
+                put("audioBase64", audioBase64)
+                put("audioMimeType", audioMimeType?.ifBlank { "audio/mpeg" } ?: "audio/mpeg")
             }
         }
 
@@ -158,6 +182,63 @@ class AiRepository(
                     throw IllegalStateException("LTB AI relay returned an empty response.")
                 }
                 text
+            }
+        }
+    }
+
+    private suspend fun callRelayImageEndpoint(
+        relayUrl: String,
+        prompt: String,
+        attachedImage: Bitmap?
+    ): GeneratedImageResult {
+        val user = auth.currentUser
+            ?: throw IllegalStateException("User must be signed in with Google before using LTB AI.")
+        val idToken = user.getIdToken(false).await().token
+            ?: throw IllegalStateException("Unable to obtain Firebase Auth ID token.")
+
+        val bodyJson = JSONObject().apply {
+            put("mode", "image")
+            put("prompt", prompt.take(4000))
+            if (attachedImage != null) {
+                val jpegBytes = withContext(Dispatchers.Default) {
+                    val out = ByteArrayOutputStream()
+                    attachedImage.compress(Bitmap.CompressFormat.JPEG, 80, out)
+                    out.toByteArray()
+                }
+                put("imageBase64", Base64.encodeToString(jpegBytes, Base64.NO_WRAP))
+                put("imageMimeType", "image/jpeg")
+            }
+        }
+
+        val requestBody = bodyJson.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+        val request = Request.Builder()
+            .url(relayUrl)
+            .addHeader("Authorization", "Bearer $idToken")
+            .addHeader("Content-Type", "application/json")
+            .post(requestBody)
+            .build()
+
+        return withContext(Dispatchers.IO) {
+            relayImageClient.newCall(request).execute().use { response ->
+                val rawBody = response.body?.string().orEmpty()
+                val parsed = runCatching { JSONObject(rawBody) }.getOrNull()
+                if (!response.isSuccessful) {
+                    val errMsg = parsed?.optString("error").orEmpty()
+                        .ifBlank { "LTB AI image relay HTTP ${response.code}" }
+                    throw IllegalStateException(errMsg)
+                }
+                val b64 = parsed?.optString("imageBase64").orEmpty()
+                if (b64.isBlank()) {
+                    throw IllegalStateException("LTB AI relay did not return an image.")
+                }
+                val bmp = runCatching {
+                    val bytes = Base64.decode(b64, Base64.DEFAULT)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                }.getOrNull() ?: throw IllegalStateException("Unable to decode generated image.")
+                GeneratedImageResult(
+                    bitmap = bmp,
+                    caption = parsed?.optString("text").orEmpty().trim()
+                )
             }
         }
     }
@@ -583,10 +664,153 @@ class AiRepository(
         return Result.success(replyText)
     }
 
+    data class ImageTurnOutcome(
+        val userMessageId: String,
+        val modelMessageId: String,
+        val bitmap: Bitmap,
+        val caption: String
+    )
+
+    suspend fun generateImageTurn(
+        session: AiSession,
+        prompt: String,
+        language: AppLanguage,
+        inputImage: Bitmap? = null,
+        inputImageName: String? = null
+    ): Result<ImageTurnOutcome> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+
+        val cleanPrompt = prompt.trim().take(4000)
+        if (cleanPrompt.isEmpty() && inputImage == null) {
+            return Result.failure(IllegalArgumentException("Describe the image you want to create."))
+        }
+
+        val effectiveSessionTitle = if (session.messageCount == 0L && cleanPrompt.isNotBlank()) {
+            cleanPrompt.lineSequence().firstOrNull().orEmpty().take(48).ifBlank { session.title }
+        } else {
+            session.title
+        }
+
+        val userMsgId = "aim_${UUID.randomUUID().toString().replace("-", "").take(20)}"
+        val modelMsgId = "aim_${UUID.randomUUID().toString().replace("-", "").take(20)}"
+        val imageFileName = "ltb_img_${System.currentTimeMillis() % 100000}.jpg"
+
+        val generated = try {
+            val userApiKey = resolveUserApiKey()
+            val relayUrl = resolveRelayUrl()
+            when {
+                userApiKey != null -> withTimeout(60_000L) {
+                    directGeminiClient.generateImage(userApiKey, cleanPrompt, inputImage)
+                }
+                relayUrl != null -> withTimeout(60_000L) {
+                    callRelayImageEndpoint(relayUrl, cleanPrompt, inputImage)
+                }
+                else -> withTimeout(60_000L) {
+                    val response = if (inputImage != null) {
+                        imageModel.generateContent(content {
+                            image(inputImage)
+                            text(cleanPrompt)
+                        })
+                    } else {
+                        imageModel.generateContent(cleanPrompt)
+                    }
+                    val bmp = response.candidates.firstOrNull()
+                        ?.content?.parts?.filterIsInstance<ImagePart>()
+                        ?.firstOrNull()?.image
+                        ?: throw IllegalStateException("No image was returned by the model.")
+                    GeneratedImageResult(bitmap = bmp, caption = response.text.orEmpty().trim())
+                }
+            }
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Image generation timed out", e)
+            return Result.failure(Exception("La génération d'image a expiré (60 s). Réessayez."))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Image generation failed", e)
+            return Result.failure(wrapAiException(e, language))
+        }
+
+        val captionText = generated.caption.ifBlank {
+            when (language) {
+                AppLanguage.FR -> "Voici l'image générée pour : $cleanPrompt"
+                AppLanguage.EN -> "Here is the generated image for: $cleanPrompt"
+                AppLanguage.ES -> "Aquí tienes la imagen generada para: $cleanPrompt"
+                AppLanguage.PT -> "Aqui está a imagem gerada para: $cleanPrompt"
+                AppLanguage.SG -> "Bâa foto so mbi leke ndali ti: $cleanPrompt"
+            }
+        }.take(4000)
+
+        try {
+            @Suppress("UNCHECKED_CAST")
+            val userMsgPayload = mapOf(
+                "userId" to uid,
+                "sessionId" to session.id,
+                "sessionTitle" to effectiveSessionTitle,
+                "role" to "user",
+                "text" to cleanPrompt.ifBlank { "Image" },
+                "attachmentName" to inputImageName?.take(200),
+                "attachmentType" to "image",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null } as Map<String, Any>
+
+            val modelPayload = mapOf(
+                "userId" to uid,
+                "sessionId" to session.id,
+                "sessionTitle" to effectiveSessionTitle,
+                "role" to "model",
+                "text" to captionText,
+                "attachmentName" to imageFileName,
+                "attachmentType" to "image",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val batch = db.batch()
+            val userRef = db.collection("users").document(uid)
+                .collection("ai_messages").document(userMsgId)
+            val modelRef = db.collection("users").document(uid)
+                .collection("ai_messages").document(modelMsgId)
+            val sessionRef = db.collection("users").document(uid)
+                .collection("ai_sessions").document(session.id)
+            batch.set(userRef, userMsgPayload)
+            batch.set(modelRef, modelPayload)
+            batch.update(
+                sessionRef,
+                mapOf(
+                    "title" to effectiveSessionTitle,
+                    "lastSnippet" to captionText.replace("\n", " ").take(300),
+                    "messageCount" to (session.messageCount + 2L).coerceAtMost(10000L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "users/$uid/ai_messages/$modelMsgId")
+        }
+
+        return Result.success(
+            ImageTurnOutcome(
+                userMessageId = userMsgId,
+                modelMessageId = modelMsgId,
+                bitmap = generated.bitmap,
+                caption = captionText
+            )
+        )
+    }
+
     suspend fun generateQuickAiText(
         prompt: String,
         language: AppLanguage,
-        attachedImage: Bitmap? = null
+        attachedImage: Bitmap? = null,
+        audioBase64: String? = null,
+        audioMimeType: String? = null
     ): Result<String> {
         return try {
             val systemInstruction = DirectGeminiClient.buildTutorSystemInstruction(
@@ -604,15 +828,17 @@ class AiRepository(
                     userPrompt = prompt,
                     studyMode = AiStudyMode.FAST,
                     attachedImage = attachedImage,
+                    audioBase64 = audioBase64,
+                    audioMimeType = audioMimeType,
                     allowStreaming = false
                 )
             } else if (relayUrl != null) {
-                callRelayEndpoint(relayUrl, fullPrompt, attachedImage)
+                callRelayEndpoint(relayUrl, fullPrompt, attachedImage, audioBase64, audioMimeType)
             } else {
                 val response = runWithFallback(preferFast = true) { activeModel ->
-                    if (attachedImage != null) {
+                    if (attachedImage != null || !audioBase64.isNullOrBlank()) {
                         activeModel.generateContent(content {
-                            image(attachedImage)
+                            if (attachedImage != null) image(attachedImage)
                             text(fullPrompt)
                         })
                     } else {

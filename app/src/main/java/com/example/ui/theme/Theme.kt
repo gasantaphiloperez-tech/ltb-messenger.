@@ -10,12 +10,20 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.ColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import com.example.data.model.AppAccentPalette
+import com.example.data.model.AppFontStyle
+import com.example.data.model.AppWallpaperStyle
+import com.example.data.model.SeasonalEffectMode
 
 enum class ThemeMode(val storageKey: String) {
     SYSTEM("system"),
@@ -26,6 +34,26 @@ enum class ThemeMode(val storageKey: String) {
         fun fromKey(key: String?): ThemeMode =
             entries.firstOrNull { it.storageKey == key } ?: SYSTEM
     }
+}
+
+data class LtbAppearance(
+    val accentPalette: AppAccentPalette = AppAccentPalette.COBALT,
+    val fontStyle: AppFontStyle = AppFontStyle.MODERN,
+    val wallpaperStyle: AppWallpaperStyle = AppWallpaperStyle.SEASONAL,
+    val seasonalEffectMode: SeasonalEffectMode = SeasonalEffectMode.AUTO,
+    val animationsEnabled: Boolean = true
+)
+
+val LocalLtbAppearance = staticCompositionLocalOf { LtbAppearance() }
+
+fun accentSwatchColor(palette: AppAccentPalette): Color = when (palette) {
+    AppAccentPalette.COBALT -> PrimaryLight
+    AppAccentPalette.EMERALD -> EmeraldPrimaryLight
+    AppAccentPalette.INDIGO -> IndigoPrimaryLight
+    AppAccentPalette.ROSE -> RosePrimaryLight
+    AppAccentPalette.AMBER -> AmberPrimaryLight
+    AppAccentPalette.TEAL -> TealPrimaryLight
+    AppAccentPalette.SLATE -> SlatePrimaryLight
 }
 
 private val LightColors = lightColorScheme(
@@ -82,6 +110,103 @@ private val DarkColors = darkColorScheme(
     onErrorContainer = OnErrorContainerDark
 )
 
+fun colorSchemeFor(palette: AppAccentPalette, darkTheme: Boolean): ColorScheme {
+    val base = if (darkTheme) DarkColors else LightColors
+    return when (palette) {
+        AppAccentPalette.COBALT -> base
+        AppAccentPalette.EMERALD -> if (darkTheme) {
+            base.copy(
+                primary = EmeraldPrimaryDark,
+                onPrimary = EmeraldOnPrimaryDark,
+                primaryContainer = EmeraldContainerDark,
+                onPrimaryContainer = EmeraldContainerLight
+            )
+        } else {
+            base.copy(
+                primary = EmeraldPrimaryLight,
+                onPrimary = Color.White,
+                primaryContainer = EmeraldContainerLight,
+                onPrimaryContainer = EmeraldOnContainerLight
+            )
+        }
+        AppAccentPalette.INDIGO -> if (darkTheme) {
+            base.copy(
+                primary = IndigoPrimaryDark,
+                onPrimary = IndigoOnPrimaryDark,
+                primaryContainer = IndigoContainerDark,
+                onPrimaryContainer = IndigoContainerLight
+            )
+        } else {
+            base.copy(
+                primary = IndigoPrimaryLight,
+                onPrimary = Color.White,
+                primaryContainer = IndigoContainerLight,
+                onPrimaryContainer = IndigoOnContainerLight
+            )
+        }
+        AppAccentPalette.ROSE -> if (darkTheme) {
+            base.copy(
+                primary = RosePrimaryDark,
+                onPrimary = RoseOnPrimaryDark,
+                primaryContainer = RoseContainerDark,
+                onPrimaryContainer = RoseContainerLight
+            )
+        } else {
+            base.copy(
+                primary = RosePrimaryLight,
+                onPrimary = Color.White,
+                primaryContainer = RoseContainerLight,
+                onPrimaryContainer = RoseOnContainerLight
+            )
+        }
+        AppAccentPalette.AMBER -> if (darkTheme) {
+            base.copy(
+                primary = AmberPrimaryDark,
+                onPrimary = AmberOnPrimaryDark,
+                primaryContainer = AmberContainerDark,
+                onPrimaryContainer = AmberContainerLight
+            )
+        } else {
+            base.copy(
+                primary = AmberPrimaryLight,
+                onPrimary = Color.White,
+                primaryContainer = AmberContainerLight,
+                onPrimaryContainer = AmberOnContainerLight
+            )
+        }
+        AppAccentPalette.TEAL -> if (darkTheme) {
+            base.copy(
+                primary = TealPrimaryDark,
+                onPrimary = TealOnPrimaryDark,
+                primaryContainer = TealContainerDark,
+                onPrimaryContainer = TealContainerLight
+            )
+        } else {
+            base.copy(
+                primary = TealPrimaryLight,
+                onPrimary = Color.White,
+                primaryContainer = TealContainerLight,
+                onPrimaryContainer = TealOnContainerLight
+            )
+        }
+        AppAccentPalette.SLATE -> if (darkTheme) {
+            base.copy(
+                primary = SlatePrimaryDark,
+                onPrimary = SlateOnPrimaryDark,
+                primaryContainer = SlateContainerDark,
+                onPrimaryContainer = SlateContainerLight
+            )
+        } else {
+            base.copy(
+                primary = SlatePrimaryLight,
+                onPrimary = Color.White,
+                primaryContainer = SlateContainerLight,
+                onPrimaryContainer = SlateOnContainerLight
+            )
+        }
+    }
+}
+
 val LtbShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
     small = RoundedCornerShape(12.dp),
@@ -93,6 +218,11 @@ val LtbShapes = Shapes(
 @Composable
 fun LtbMessengerTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
+    accentPalette: AppAccentPalette = AppAccentPalette.COBALT,
+    fontStyle: AppFontStyle = AppFontStyle.MODERN,
+    wallpaperStyle: AppWallpaperStyle = AppWallpaperStyle.SEASONAL,
+    seasonalEffectMode: SeasonalEffectMode = SeasonalEffectMode.AUTO,
+    animationsEnabled: Boolean = true,
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
@@ -107,9 +237,17 @@ fun LtbMessengerTheme(
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
-        darkTheme -> DarkColors
-        else -> LightColors
+        else -> colorSchemeFor(accentPalette, darkTheme)
     }
+
+    val typography = typographyFor(fontStyle)
+    val appearance = LtbAppearance(
+        accentPalette = accentPalette,
+        fontStyle = fontStyle,
+        wallpaperStyle = wallpaperStyle,
+        seasonalEffectMode = seasonalEffectMode,
+        animationsEnabled = animationsEnabled
+    )
 
     val view = LocalView.current
     if (!view.isInEditMode) {
@@ -121,10 +259,13 @@ fun LtbMessengerTheme(
         }
     }
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = LtbTypography,
-        shapes = LtbShapes,
-        content = content
-    )
+    CompositionLocalProvider(LocalLtbAppearance provides appearance) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = typography,
+            shapes = LtbShapes,
+            content = content
+        )
+    }
 }
+

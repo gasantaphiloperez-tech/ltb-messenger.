@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Base64
 import com.example.core.AppLanguage
 import com.example.data.model.AiStudyMode
@@ -30,6 +31,11 @@ enum class DirectEndpoint {
 data class ChatTurn(
     val role: String,
     val text: String
+)
+
+data class GeneratedImageResult(
+    val bitmap: Bitmap,
+    val caption: String
 )
 
 data class CachedDirectRoute(
@@ -100,6 +106,93 @@ class DirectGeminiClient(
             .build()
     }
 
+    private val imageClient by lazy {
+        client.newBuilder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
+    }
+
+    suspend fun generateImage(
+        apiKey: String,
+        prompt: String,
+        inputImage: Bitmap? = null
+    ): GeneratedImageResult = withContext(Dispatchers.IO) {
+        val base64Input = inputImage?.let { bmp ->
+            withContext(Dispatchers.Default) { encodeBitmapToBase64(bmp) }
+        }
+        val parts = JSONArray().apply {
+            if (base64Input != null) {
+                put(JSONObject().apply {
+                    put("inlineData", JSONObject().apply {
+                        put("mimeType", "image/jpeg")
+                        put("data", base64Input)
+                    })
+                })
+            }
+            put(JSONObject().apply {
+                put("text", prompt.trim().take(4000))
+            })
+        }
+        val payload = JSONObject().apply {
+            put("contents", JSONArray().put(JSONObject().apply {
+                put("role", "user")
+                put("parts", parts)
+            }))
+            put("generationConfig", JSONObject().apply {
+                put("responseModalities", JSONArray().put("TEXT").put("IMAGE"))
+            })
+        }.toString()
+
+        val hosts = if (apiKey.startsWith("AQ.")) {
+            listOf(
+                "https://aiplatform.googleapis.com/v1/publishers/google/models",
+                "https://generativelanguage.googleapis.com/v1beta/models"
+            )
+        } else {
+            listOf(
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                "https://aiplatform.googleapis.com/v1/publishers/google/models"
+            )
+        }
+
+        var lastError = "Image generation failed."
+        for (host in hosts) {
+            var keyRejectedOnHost = false
+            for (model in IMAGE_MODELS) {
+                if (keyRejectedOnHost) break
+                val request = Request.Builder()
+                    .url("$host/$model:generateContent")
+                    .addHeader("Content-Type", "application/json")
+                    .addHeader("x-goog-api-key", apiKey)
+                    .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
+                try {
+                    imageClient.newCall(request).execute().use { response ->
+                        val rawBody = response.body?.string().orEmpty()
+                        if (!response.isSuccessful) {
+                            lastError = extractErrorMessage(rawBody, "Image HTTP ${response.code}")
+                            if (response.code == 401 || isExplicitInvalidKeyMessage(lastError)) {
+                                keyRejectedOnHost = true
+                            }
+                            return@use
+                        }
+                        val parsed = runCatching { JSONObject(rawBody) }.getOrNull()
+                        val extracted = extractImageResult(parsed)
+                        if (extracted != null) return@withContext extracted
+                        lastError = "No image was returned by the model."
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    lastError = e.localizedMessage ?: e.message ?: "Image generation network error."
+                }
+            }
+        }
+        throw IllegalStateException(lastError)
+    }
+
     suspend fun generate(
         apiKey: String,
         systemInstruction: String,
@@ -107,6 +200,8 @@ class DirectGeminiClient(
         userPrompt: String,
         studyMode: AiStudyMode,
         attachedImage: Bitmap? = null,
+        audioBase64: String? = null,
+        audioMimeType: String? = null,
         allowStreaming: Boolean = true,
         onChunk: (String) -> Unit = {}
     ): String {
@@ -159,6 +254,8 @@ class DirectGeminiClient(
                     history = history,
                     userPrompt = safePrompt,
                     base64Image = base64Image,
+                    audioBase64 = audioBase64,
+                    audioMimeType = audioMimeType,
                     includeThinkingConfig = includeThinkingConfig,
                     onChunk = onChunk
                 )
@@ -225,6 +322,8 @@ class DirectGeminiClient(
         history: List<ChatTurn>,
         userPrompt: String,
         base64Image: String?,
+        audioBase64: String? = null,
+        audioMimeType: String? = null,
         includeThinkingConfig: Boolean,
         onChunk: (String) -> Unit
     ): AttemptOutcome {
@@ -237,6 +336,8 @@ class DirectGeminiClient(
                     history = history,
                     userPrompt = userPrompt,
                     base64Image = base64Image,
+                    audioBase64 = audioBase64,
+                    audioMimeType = audioMimeType,
                     streaming = attempt.streaming,
                     includeThinkingConfig = includeThinkingConfig,
                     onChunk = onChunk
@@ -248,6 +349,8 @@ class DirectGeminiClient(
                     history = history,
                     userPrompt = userPrompt,
                     base64Image = base64Image,
+                    audioBase64 = audioBase64,
+                    audioMimeType = audioMimeType,
                     streaming = attempt.streaming,
                     onChunk = onChunk
                 )
@@ -258,6 +361,8 @@ class DirectGeminiClient(
                     history = history,
                     userPrompt = userPrompt,
                     base64Image = base64Image,
+                    audioBase64 = audioBase64,
+                    audioMimeType = audioMimeType,
                     streaming = attempt.streaming,
                     onChunk = onChunk
                 )
@@ -280,6 +385,8 @@ class DirectGeminiClient(
         history: List<ChatTurn>,
         userPrompt: String,
         base64Image: String?,
+        audioBase64: String? = null,
+        audioMimeType: String? = null,
         streaming: Boolean,
         includeThinkingConfig: Boolean,
         onChunk: (String) -> Unit
@@ -296,13 +403,22 @@ class DirectGeminiClient(
             append(userPrompt)
         }
 
-        val inputValue: Any = if (base64Image != null) {
+        val inputValue: Any = if (base64Image != null || !audioBase64.isNullOrBlank()) {
             JSONArray().apply {
-                put(JSONObject().apply {
-                    put("type", "image")
-                    put("mime_type", "image/jpeg")
-                    put("data", base64Image)
-                })
+                if (base64Image != null) {
+                    put(JSONObject().apply {
+                        put("type", "image")
+                        put("mime_type", "image/jpeg")
+                        put("data", base64Image)
+                    })
+                }
+                if (!audioBase64.isNullOrBlank()) {
+                    put(JSONObject().apply {
+                        put("type", "audio")
+                        put("mime_type", audioMimeType?.ifBlank { "audio/mpeg" } ?: "audio/mpeg")
+                        put("data", audioBase64)
+                    })
+                }
                 put(JSONObject().apply {
                     put("type", "text")
                     put("text", formattedInputText)
@@ -428,6 +544,8 @@ class DirectGeminiClient(
         history: List<ChatTurn>,
         userPrompt: String,
         base64Image: String?,
+        audioBase64: String? = null,
+        audioMimeType: String? = null,
         streaming: Boolean,
         onChunk: (String) -> Unit
     ): AttemptOutcome {
@@ -446,6 +564,14 @@ class DirectGeminiClient(
                     put("inlineData", JSONObject().apply {
                         put("mimeType", "image/jpeg")
                         put("data", base64Image)
+                    })
+                })
+            }
+            if (!audioBase64.isNullOrBlank()) {
+                put(JSONObject().apply {
+                    put("inlineData", JSONObject().apply {
+                        put("mimeType", audioMimeType?.ifBlank { "audio/mpeg" } ?: "audio/mpeg")
+                        put("data", audioBase64)
                     })
                 })
             }
@@ -616,6 +742,12 @@ class DirectGeminiClient(
             "gemini-2.5-flash-lite"
         )
 
+        private val IMAGE_MODELS = listOf(
+            "gemini-nano-banana-2.1",
+            "gemini-3.1-flash-lite-image",
+            "gemini-3-pro-image"
+        )
+
         private val routeCache = ConcurrentHashMap<String, CachedDirectRoute>()
         private val discoveredCache = ConcurrentHashMap<String, Pair<Long, List<String>>>()
 
@@ -714,7 +846,9 @@ class DirectGeminiClient(
                 if (cleanLevel.isNotBlank()) {
                     appendLine("Learner profile level: $cleanLevel. Adapt vocabulary and examples to match this level.")
                 }
-                appendLine("Tone: warm, patient, encouraging, disciplined, and respectful. Format answers cleanly with short paragraphs and bullet points; avoid dense walls of text and stiff filler phrases.")
+                appendLine("Tone: warm, patient, encouraging, disciplined, and respectful. Keep writing crisp, clear, and well-structured; avoid dense walls of text and stiff filler phrases.")
+                appendLine("Formatting rules: Write cleanly like a professional teacher. Use short paragraphs, clear section headings, concise bullet points, and tables when comparing data. Never surround random words with unnecessary asterisks or decorative hash clutter.")
+                appendLine("Diagrams and electrical schematics: Whenever the user asks for a diagram, schema, chart, cycle, timeline, hierarchy, organigram, comparison, OR an electrical/physics circuit schematic, include ONE fenced block tagged ```diagram containing strictly valid JSON matching this schema: {\"type\":\"flowchart|cycle|bar|pie|timeline|hierarchy|comparison|circuit\",\"title\":\"Short title\",\"unit\":\"optional unit\",\"items\":[{\"label\":\"Component or step\",\"detail\":\"Short note or formula\",\"value\":10}]} (include numeric \"value\" for bar/pie/circuit ratings, max 8 items). For \"circuit\", list the generator/battery first (e.g. \"Pile 9V\"), followed by components like \"Interrupteur\", \"Résistance 100 Ω\", \"Lampe\", \"Condensateur\", \"Diode LED\", \"Ampèremètre\", \"Voltmètre\", \"Moteur\", or \"Masse\". Never use ASCII art diagrams.")
                 appendLine("Honesty and boundaries: Always be transparent that you are an AI software tool. Never claim or pretend to have consciousness, feelings, personal thoughts, or to be a real human, parent, or guardian. If a user shares emotional distress, personal difficulties, or major life decisions, respond calmly and encourage them to talk with their real parents, teachers, or a trusted adult.")
                 append(modeGuidance)
             }
@@ -764,6 +898,34 @@ class DirectGeminiClient(
                     append(part.optString("text"))
                 }
             }
+        }
+
+        private fun extractImageResult(parsed: JSONObject?): GeneratedImageResult? {
+            val parts = parsed?.optJSONArray("candidates")
+                ?.optJSONObject(0)
+                ?.optJSONObject("content")
+                ?.optJSONArray("parts") ?: return null
+            var bitmap: Bitmap? = null
+            val caption = StringBuilder()
+            for (i in 0 until parts.length()) {
+                val part = parts.optJSONObject(i) ?: continue
+                if (part.optBoolean("thought", false)) continue
+                val inline = part.optJSONObject("inlineData") ?: part.optJSONObject("inline_data")
+                if (inline != null && bitmap == null) {
+                    val b64 = inline.optString("data")
+                    if (b64.isNotBlank()) {
+                        bitmap = runCatching {
+                            val bytes = Base64.decode(b64, Base64.DEFAULT)
+                            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        }.getOrNull()
+                    }
+                } else {
+                    val txt = part.optString("text")
+                    if (txt.isNotBlank()) caption.append(txt)
+                }
+            }
+            val finalBmp = bitmap ?: return null
+            return GeneratedImageResult(bitmap = finalBmp, caption = caption.toString().trim())
         }
 
         private fun parseInteractionsSseEvent(jsonData: String): InteractionsSseEvent {

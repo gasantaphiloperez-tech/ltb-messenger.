@@ -1,25 +1,43 @@
 package com.example
 
 import com.example.core.AppLanguage
+import com.example.core.NotificationHelper
 import com.example.core.isValidGeminiApiKeyFormat
 import com.example.core.normalizeGeminiApiKey
 import com.example.data.model.AiMessage
 import com.example.data.model.AiSearchDateFilter
 import com.example.data.model.AiSearchQuery
+import com.example.data.model.ChatConversation
 import com.example.data.model.AiSearchRoleFilter
 import com.example.data.model.AiSearchTypeFilter
 import com.example.data.model.AiSession
 import com.example.data.model.AiStudyMode
+import com.example.data.model.AnnouncementCategory
+import com.example.data.model.AppAccentPalette
+import com.example.data.model.AppFontStyle
+import com.example.data.model.AppWallpaperStyle
 import com.example.data.model.EuropeanSeason
+import com.example.data.model.SchoolAnnouncement
 import com.example.data.model.SeasonalEffectMode
 import com.example.data.repository.AiRepository
 import com.example.data.repository.CachedDirectRoute
 import com.example.data.repository.ChatTurn
 import com.example.data.repository.DirectEndpoint
 import com.example.data.repository.DirectGeminiClient
+import com.example.tools.EnvironmentMediaHelper
+import com.example.tools.IndustrialCircuitEngine
+import com.example.tools.IndustrialCircuitState
+import com.example.tools.IndustrialStarterType
+import com.example.tools.MotorCoupling
+import com.example.tools.MotorDirection
 import com.example.tools.SmartCalculatorEngine
 import com.example.tools.extractNextSpeakableSentence
 import com.example.tools.stripMarkdownForSpeech
+import com.example.ui.components.AiMessageBlock
+import com.example.ui.components.cleanMarkdownForCopy
+import com.example.ui.components.parseAiDiagramJson
+import com.example.ui.components.parseAiMessageBlocks
+import com.example.viewmodel.AiAssistantViewModel
 import com.google.firebase.Timestamp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -259,5 +277,292 @@ class LtbCoreUnitTest {
             "alors nous avançons tranquillement afin que chaque mot reste parfaitement clair et fluide pendant l'écoute."
         val chunk = extractNextSpeakableSentence(longClause, 0, softChunkLimit = 100)
         assertTrue(chunk != null && chunk.first.length <= 105 && chunk.first.isNotBlank())
+    }
+
+    @Test
+    fun notificationDetection_seedsBaselineAndNotifiesOnlyNewUnfocusedIncomingMessages() {
+        val me = "user_me"
+        val alice = "user_alice"
+        val bob = "user_bob"
+        val oldChat = ChatConversation(
+            id = "c1",
+            title = "Alice",
+            lastMessageSenderId = alice,
+            lastMessageText = "Ancien message",
+            lastMessageAt = Timestamp(1000, 0)
+        )
+
+        // Initial snapshot only seeds baseline (no alert for old messages)
+        val initial = NotificationHelper.detectNewIncomingChats(
+            previousSignatures = null,
+            chats = listOf(oldChat),
+            currentUserId = me,
+            suppressedChatId = null
+        )
+        assertTrue(initial.chatsToNotify.isEmpty())
+
+        // Own outgoing message is ignored
+        val ownReply = oldChat.copy(lastMessageSenderId = me, lastMessageText = "Salut", lastMessageAt = Timestamp(1010, 0))
+        val afterOwn = NotificationHelper.detectNewIncomingChats(
+            previousSignatures = initial.updatedSignatures,
+            chats = listOf(ownReply),
+            currentUserId = me,
+            suppressedChatId = null
+        )
+        assertTrue(afterOwn.chatsToNotify.isEmpty())
+
+        // Incoming message in currently open chat is suppressed (still updates signature)
+        val aliceReply = oldChat.copy(lastMessageSenderId = alice, lastMessageText = "Tu es là ?", lastMessageAt = Timestamp(1020, 0))
+        val whileOpen = NotificationHelper.detectNewIncomingChats(
+            previousSignatures = afterOwn.updatedSignatures,
+            chats = listOf(aliceReply),
+            currentUserId = me,
+            suppressedChatId = "c1"
+        )
+        assertTrue(whileOpen.chatsToNotify.isEmpty())
+
+        // Leaving that chat does not replay the suppressed message
+        val afterLeaving = NotificationHelper.detectNewIncomingChats(
+            previousSignatures = whileOpen.updatedSignatures,
+            chats = listOf(aliceReply),
+            currentUserId = me,
+            suppressedChatId = null
+        )
+        assertTrue(afterLeaving.chatsToNotify.isEmpty())
+
+        // Brand-new incoming chat notifies even with earlier server timestamp (clock skew safe)
+        val bobChat = ChatConversation(
+            id = "c2",
+            title = "Bob",
+            lastMessageSenderId = bob,
+            lastMessageText = "Bonjour !",
+            lastMessageAt = Timestamp(995, 0)
+        )
+        val afterBob = NotificationHelper.detectNewIncomingChats(
+            previousSignatures = afterLeaving.updatedSignatures,
+            chats = listOf(aliceReply, bobChat),
+            currentUserId = me,
+            suppressedChatId = "c1"
+        )
+        assertEquals(listOf("c2"), afterBob.chatsToNotify.map { it.id })
+    }
+
+    @Test
+    fun richAiMessage_parsesBlocksDiagramsAndCleansCopyText() {
+        val sample = """
+            ### Cycle de l'eau
+            Voici **un résumé** simple avec `F = m * a`.
+
+            - Évaporation
+            - Condensation
+
+            1. Pluie
+            2. Ruissellement
+
+            | Étape | Effet |
+            | --- | --- |
+            | Chaleur | Vapeur |
+
+            ---
+
+            ```diagram
+            {"type":"cycle","title":"Cycle de l'eau","items":[{"label":"Évaporation","detail":"Mer -> air"},{"label":"Pluie","detail":"Retour"}]}
+            ```
+
+            ```kotlin
+            val x = 2 * 3
+            ```
+        """.trimIndent()
+
+        val blocks = parseAiMessageBlocks(sample, isStreaming = false)
+        assertTrue(blocks.any { it is AiMessageBlock.Heading && it.level == 3 && it.text == "Cycle de l'eau" })
+        assertTrue(blocks.any { it is AiMessageBlock.BulletItem && it.text == "Évaporation" })
+        assertTrue(blocks.any { it is AiMessageBlock.NumberedItem && it.number == "1" && it.text == "Pluie" })
+        assertTrue(blocks.any { it is AiMessageBlock.TableBlock && it.headers == listOf("Étape", "Effet") && it.rows.size == 1 })
+        assertTrue(blocks.any { it is AiMessageBlock.Divider })
+        assertTrue(blocks.any { it is AiMessageBlock.DiagramBlock && it.spec.type == "cycle" && it.spec.nodes.size == 2 })
+        assertTrue(blocks.any { it is AiMessageBlock.CodeBlock && it.language == "kotlin" && it.code.contains("val x = 2 * 3") })
+
+        val streamingDiagram = parseAiMessageBlocks("Voici:\n```diagram\n{\"type\":\"bar\",\"title\":\"Test", isStreaming = true)
+        assertTrue(streamingDiagram.any { it is AiMessageBlock.DiagramLoading })
+
+        val copied = cleanMarkdownForCopy("### Titre\nVoici **du gras** et `F = m * a`.")
+        assertFalse(copied.contains("###"))
+        assertFalse(copied.contains("**"))
+        assertFalse(copied.contains("`"))
+        assertTrue(copied.contains("Titre"))
+        assertTrue(copied.contains("du gras"))
+        assertTrue(copied.contains("m * a"))
+    }
+
+    @Test
+    fun diagramParser_acceptsValidSpecsAndRejectsInvalidJson() {
+        val bar = parseAiDiagramJson(
+            """{"type":"bar","title":"Ventes","unit":"%","items":[{"label":"A","value":40},{"label":"B","value":60}]}"""
+        )
+        assertEquals("bar", bar?.type)
+        assertEquals("Ventes", bar?.title)
+        assertEquals("%", bar?.unit)
+        assertEquals(2, bar?.nodes?.size)
+        assertEquals(40.0, bar?.nodes?.first()?.value ?: 0.0, 1e-6)
+
+        assertNull(parseAiDiagramJson("not json"))
+        assertNull(parseAiDiagramJson("""{"type":"bar","items":[]}"""))
+    }
+
+    @Test
+    fun imageGenerationIntent_routesImagesWithoutHijackingDiagrams() {
+        assertTrue(AiAssistantViewModel.isExplicitImageGenerationPrompt("Génère une image d'un chat sous la neige"))
+        assertTrue(AiAssistantViewModel.isExplicitImageGenerationPrompt("Dessine un paysage d'hiver"))
+        assertTrue(AiAssistantViewModel.isExplicitImageGenerationPrompt("Generate an image of a solar system"))
+        assertFalse(AiAssistantViewModel.isExplicitImageGenerationPrompt("Fais-moi un schéma du cycle de l'eau"))
+        assertFalse(AiAssistantViewModel.isExplicitImageGenerationPrompt("Crée un diagramme en barres"))
+        assertFalse(AiAssistantViewModel.isExplicitImageGenerationPrompt("Explique la loi d'Ohm"))
+
+        assertTrue(
+            AiAssistantViewModel.isExplicitImageGenerationPrompt(
+                "Corrige cette image en améliorant la lumière",
+                hasAttachedImage = true
+            )
+        )
+        assertFalse(
+            AiAssistantViewModel.isExplicitImageGenerationPrompt(
+                "Corrige cette image en améliorant la lumière",
+                hasAttachedImage = false
+            )
+        )
+    }
+
+    @Test
+    fun appearanceEnums_mapKeysAndFallbackSafely() {
+        assertEquals(AppAccentPalette.EMERALD, AppAccentPalette.fromKey("emerald"))
+        assertEquals(AppAccentPalette.COBALT, AppAccentPalette.fromKey("unknown"))
+        assertEquals(AppAccentPalette.COBALT, AppAccentPalette.fromKey(null))
+
+        assertEquals(AppFontStyle.EDITORIAL, AppFontStyle.fromKey("editorial"))
+        assertEquals(AppFontStyle.MONO, AppFontStyle.fromKey("mono"))
+        assertEquals(AppFontStyle.MODERN, AppFontStyle.fromKey("unknown"))
+
+        assertEquals(AppWallpaperStyle.STARRY_NIGHT, AppWallpaperStyle.fromKey("starry_night"))
+        assertEquals(AppWallpaperStyle.STUDY_GRID, AppWallpaperStyle.fromKey("study_grid"))
+        assertEquals(AppWallpaperStyle.SEASONAL, AppWallpaperStyle.fromKey("invalid"))
+    }
+
+    @Test
+    fun electricalCircuitDiagram_parsesSpecAndAppearsInSystemInstruction() {
+        val circuit = parseAiDiagramJson(
+            """{"type":"circuit","title":"Circuit série","items":[{"label":"BATTERY","detail":"12V"},{"label":"RESISTOR","detail":"100Ω"},{"label":"LAMP","detail":"L1"}]}"""
+        )
+        assertEquals("circuit", circuit?.type)
+        assertEquals("Circuit série", circuit?.title)
+        assertEquals(3, circuit?.nodes?.size)
+        assertEquals("BATTERY", circuit?.nodes?.first()?.label)
+
+        val instruction = DirectGeminiClient.buildTutorSystemInstruction(
+            language = AppLanguage.FR,
+            studyMode = AiStudyMode.COACH
+        )
+        assertTrue(instruction.contains("circuit"))
+    }
+
+    @Test
+    fun environmentMediaHelper_formatsDurationsSizesAndMimes() {
+        assertEquals("0:00", EnvironmentMediaHelper.formatDuration(0L))
+        assertEquals("0:05", EnvironmentMediaHelper.formatDuration(5_000L))
+        assertEquals("3:27", EnvironmentMediaHelper.formatDuration(207_000L))
+
+        assertEquals("0 KB", EnvironmentMediaHelper.formatSize(0L))
+        assertEquals("512 B", EnvironmentMediaHelper.formatSize(512L))
+        assertEquals("10 KB", EnvironmentMediaHelper.formatSize(10_240L))
+        assertEquals("2.00 MB", EnvironmentMediaHelper.formatSize(2L * 1024L * 1024L))
+
+        assertEquals("audio/mpeg", EnvironmentMediaHelper.resolveAudioMime("", "cours.mp3"))
+        assertEquals("audio/mp4", EnvironmentMediaHelper.resolveAudioMime("application/octet-stream", "memo.m4a"))
+        assertEquals("audio/wav", EnvironmentMediaHelper.resolveAudioMime("audio/wav", "test.bin"))
+        assertEquals("audio/flac", EnvironmentMediaHelper.resolveAudioMime("", "track.flac"))
+    }
+
+    @Test
+    fun announcementCategory_mapsKeysAndDefaultsToAdmin() {
+        assertEquals(AnnouncementCategory.URGENT, AnnouncementCategory.fromKey("URGENT"))
+        assertEquals(AnnouncementCategory.EXAMS, AnnouncementCategory.fromKey("examens"))
+        assertEquals(AnnouncementCategory.SCHEDULE, AnnouncementCategory.fromKey("EMPLOI_DU_TEMPS"))
+        assertEquals(AnnouncementCategory.EVENT, AnnouncementCategory.fromKey("EVENEMENT"))
+        assertEquals(AnnouncementCategory.COURSE, AnnouncementCategory.fromKey("COURS"))
+        assertEquals(AnnouncementCategory.ADMIN, AnnouncementCategory.fromKey("unknown"))
+        assertEquals(AnnouncementCategory.ADMIN, AnnouncementCategory.fromKey(null))
+    }
+
+    @Test
+    fun industrialCircuitEngine_enforcesInterlocksTimersAndThermalFault() {
+        // 1. Direct 1-way (DOL)
+        var dol = IndustrialCircuitState(starterType = IndustrialStarterType.DOL_1, q1Closed = false)
+        dol = IndustrialCircuitEngine.pressStartS1(dol)
+        assertFalse(dol.isMotorRunning)
+        dol = IndustrialCircuitEngine.toggleQ1(dol)
+        dol = IndustrialCircuitEngine.pressStartS1(dol)
+        assertTrue(dol.km1)
+        assertEquals(MotorDirection.FORWARD, dol.motorDirection)
+        assertEquals(MotorCoupling.DIRECT, dol.coupling)
+
+        // Thermal fault trips motor and lights red lamp H2
+        dol = IndustrialCircuitEngine.toggleThermalFaultF1(dol)
+        assertFalse(dol.isMotorRunning)
+        assertTrue(dol.h2FaultRed)
+        dol = IndustrialCircuitEngine.pressStartS1(dol)
+        assertFalse(dol.isMotorRunning)
+        dol = IndustrialCircuitEngine.toggleThermalFaultF1(dol)
+        assertFalse(dol.h2FaultRed)
+
+        // 2. Direct 2-way (REV_2) cross-interlock blocks simultaneous KM1 & KM2
+        var rev = IndustrialCircuitState(starterType = IndustrialStarterType.REV_2, q1Closed = true)
+        rev = IndustrialCircuitEngine.pressStartS1(rev)
+        assertEquals(MotorDirection.FORWARD, rev.motorDirection)
+        rev = IndustrialCircuitEngine.pressStartS2(rev)
+        assertTrue(rev.km1)
+        assertFalse(rev.km2)
+        rev = IndustrialCircuitEngine.pressStopS0(rev)
+        rev = IndustrialCircuitEngine.pressStartS2(rev)
+        assertTrue(rev.km2)
+        assertEquals(MotorDirection.REVERSE, rev.motorDirection)
+
+        // 3. Star-Delta Y -> Delta transition after KT1 expires
+        var yd = IndustrialCircuitState(starterType = IndustrialStarterType.STAR_DELTA, q1Closed = true, timerDurationSec = 2.0f)
+        yd = IndustrialCircuitEngine.pressStartS1(yd)
+        assertEquals(MotorCoupling.STAR, yd.coupling)
+        assertTrue(yd.km2)
+        assertFalse(yd.km3)
+        yd = IndustrialCircuitEngine.stepTimer(yd, 1.0f)
+        assertEquals(MotorCoupling.STAR, yd.coupling)
+        yd = IndustrialCircuitEngine.stepTimer(yd, 1.2f)
+        assertEquals(MotorCoupling.DELTA, yd.coupling)
+        assertFalse(yd.km2)
+        assertTrue(yd.km3)
+
+        // 4. Stator Resistor shunt after KT1 expires
+        var sr = IndustrialCircuitState(starterType = IndustrialStarterType.STATOR_RES, q1Closed = true, timerDurationSec = 1.5f)
+        sr = IndustrialCircuitEngine.pressStartS1(sr)
+        assertEquals(MotorCoupling.RESISTOR, sr.coupling)
+        sr = IndustrialCircuitEngine.stepTimer(sr, 2.0f)
+        assertEquals(MotorCoupling.DIRECT, sr.coupling)
+        assertTrue(sr.km2)
+    }
+
+    @Test
+    fun announcementNotificationDetection_onlyAlertsNewOfficialOrUrgentFromOthers() {
+        val me = "user_me"
+        val existing = SchoolAnnouncement(id = "a1", authorId = "admin", verifiedOfficial = true, title = "Old")
+        val initial = NotificationHelper.detectNewAnnouncements(null, listOf(existing), me)
+        assertTrue(initial.announcementsToNotify.isEmpty())
+
+        val ownUrgent = SchoolAnnouncement(id = "a2", authorId = me, category = "URGENT", title = "Mine")
+        val peerNormal = SchoolAnnouncement(id = "a3", authorId = "bob", category = "COURS", verifiedOfficial = false)
+        val peerOfficial = SchoolAnnouncement(id = "a4", authorId = "admin", verifiedOfficial = true, title = "Examens")
+        val check = NotificationHelper.detectNewAnnouncements(
+            previousIds = initial.updatedIds,
+            announcements = listOf(existing, ownUrgent, peerNormal, peerOfficial),
+            currentUserId = me
+        )
+        assertEquals(listOf("a4"), check.announcementsToNotify.map { it.id })
     }
 }

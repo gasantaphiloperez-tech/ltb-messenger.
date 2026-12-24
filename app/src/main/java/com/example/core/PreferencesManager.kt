@@ -6,6 +6,9 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.AiStudyMode
+import com.example.data.model.AppAccentPalette
+import com.example.data.model.AppFontStyle
+import com.example.data.model.AppWallpaperStyle
 import com.example.data.model.SeasonalEffectMode
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
@@ -21,7 +24,11 @@ data class UserAppPreferences(
     val aiApiKey: String = "",
     val aiStudyMode: AiStudyMode = AiStudyMode.COACH,
     val aiCachedRoute: String = "",
-    val seasonalEffectMode: SeasonalEffectMode = SeasonalEffectMode.AUTO
+    val seasonalEffectMode: SeasonalEffectMode = SeasonalEffectMode.AUTO,
+    val accentPalette: AppAccentPalette = AppAccentPalette.COBALT,
+    val fontStyle: AppFontStyle = AppFontStyle.MODERN,
+    val wallpaperStyle: AppWallpaperStyle = AppWallpaperStyle.SEASONAL,
+    val animationsEnabled: Boolean = true
 )
 
 fun normalizeGeminiApiKey(raw: String): String =
@@ -45,6 +52,10 @@ class PreferencesManager(private val context: Context) {
         val AI_STUDY_MODE = stringPreferencesKey("ai_study_mode")
         val AI_CACHED_ROUTE = stringPreferencesKey("ai_cached_route")
         val SEASONAL_EFFECT_MODE = stringPreferencesKey("seasonal_effect_mode")
+        val ACCENT_PALETTE = stringPreferencesKey("accent_palette")
+        val FONT_STYLE = stringPreferencesKey("font_style")
+        val WALLPAPER_STYLE = stringPreferencesKey("wallpaper_style")
+        val ANIMATIONS_ENABLED = booleanPreferencesKey("animations_enabled")
     }
 
     val preferencesFlow: Flow<UserAppPreferences> = context.ltbDataStore.data.map { prefs ->
@@ -56,7 +67,11 @@ class PreferencesManager(private val context: Context) {
             aiApiKey = normalizeGeminiApiKey(prefs[Keys.AI_API_KEY].orEmpty()),
             aiStudyMode = AiStudyMode.fromKey(prefs[Keys.AI_STUDY_MODE]),
             aiCachedRoute = prefs[Keys.AI_CACHED_ROUTE].orEmpty(),
-            seasonalEffectMode = SeasonalEffectMode.fromKey(prefs[Keys.SEASONAL_EFFECT_MODE])
+            seasonalEffectMode = SeasonalEffectMode.fromKey(prefs[Keys.SEASONAL_EFFECT_MODE]),
+            accentPalette = AppAccentPalette.fromKey(prefs[Keys.ACCENT_PALETTE]),
+            fontStyle = AppFontStyle.fromKey(prefs[Keys.FONT_STYLE]),
+            wallpaperStyle = AppWallpaperStyle.fromKey(prefs[Keys.WALLPAPER_STYLE]),
+            animationsEnabled = prefs[Keys.ANIMATIONS_ENABLED] ?: true
         )
     }
 
@@ -95,5 +110,21 @@ class PreferencesManager(private val context: Context) {
 
     suspend fun setSeasonalEffectMode(mode: SeasonalEffectMode) {
         context.ltbDataStore.edit { it[Keys.SEASONAL_EFFECT_MODE] = mode.storageKey }
+    }
+
+    suspend fun setAccentPalette(palette: AppAccentPalette) {
+        context.ltbDataStore.edit { it[Keys.ACCENT_PALETTE] = palette.storageKey }
+    }
+
+    suspend fun setFontStyle(style: AppFontStyle) {
+        context.ltbDataStore.edit { it[Keys.FONT_STYLE] = style.storageKey }
+    }
+
+    suspend fun setWallpaperStyle(style: AppWallpaperStyle) {
+        context.ltbDataStore.edit { it[Keys.WALLPAPER_STYLE] = style.storageKey }
+    }
+
+    suspend fun setAnimationsEnabled(enabled: Boolean) {
+        context.ltbDataStore.edit { it[Keys.ANIMATIONS_ENABLED] = enabled }
     }
 }

@@ -52,6 +52,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -72,6 +73,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -105,6 +107,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -132,6 +135,7 @@ import com.example.data.model.AiStreamState
 import com.example.data.model.AiStudyMode
 import com.example.data.model.SeasonalEffectMode
 import com.example.data.model.UiState
+import com.example.tools.AiImageStorage
 import com.example.tools.DocumentGenerators
 import com.example.tools.VoiceConversationController
 import com.example.tools.extractNextSpeakableSentence
@@ -141,10 +145,14 @@ import com.example.ui.components.LtbAiVoiceCallOverlay
 import com.example.ui.components.LtbBrandMark
 import com.example.ui.components.LtbPillBadge
 import com.example.ui.components.MessageActionsDialog
+import com.example.ui.components.RichAiMessageContent
+import com.example.ui.components.SeasonalChatBackdrop
 import com.example.ui.components.SeasonalComposerBox
 import com.example.ui.components.VoiceCallPhase
+import com.example.ui.components.cleanMarkdownForCopy
 import com.example.ui.components.copyTextToClipboard
 import com.example.ui.components.readClipboardText
+import com.example.viewmodel.AiAssistantViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -190,7 +198,11 @@ fun LtbAiScreen(
     onCancelTurn: () -> Unit = {},
     onSendVoicePrompt: (prompt: String, language: AppLanguage) -> Unit = { p, l ->
         onSendPrompt(p, l, "none", null, null, null)
-    }
+    },
+    localImages: Map<String, Bitmap> = emptyMap(),
+    isGeneratingImage: Boolean = false,
+    onGenerateImage: (prompt: String, language: AppLanguage, inputImage: Bitmap?, inputImageName: String?) -> Unit = { _, _, _, _ -> },
+    onLoadLocalImages: (List<AiMessage>) -> Unit = {}
 ) {
     val activeSeason = remember(seasonalEffectMode) { seasonalEffectMode.resolve() }
     val strings = LocalAppStrings.current
@@ -209,6 +221,8 @@ fun LtbAiScreen(
     var attachedDocName by remember { mutableStateOf<String?>(null) }
     var attachedDocText by remember { mutableStateOf<String?>(null) }
     var attachedDocType by remember { mutableStateOf("none") }
+    var imageGenMode by remember { mutableStateOf(false) }
+    var isComposerFocused by remember { mutableStateOf(false) }
 
     var showSearchPanel by remember(initialOpenSearch) { mutableStateOf(initialOpenSearch) }
     var showSessionsSheet by remember { mutableStateOf(false) }
@@ -557,6 +571,10 @@ fun LtbAiScreen(
         }
     }
 
+    LaunchedEffect(messages) {
+        onLoadLocalImages(messages)
+    }
+
     // Jump-to-message scroll when navigating from Advanced Search
     LaunchedEffect(highlightedMessageId, messages) {
         if (!highlightedMessageId.isNullOrBlank() && messages.isNotEmpty()) {
@@ -718,9 +736,63 @@ fun LtbAiScreen(
                     contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 0.dp, bottom = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    item(key = "quick_gen_image") {
+                        FilterChip(
+                            selected = imageGenMode,
+                            onClick = { imageGenMode = !imageGenMode },
+                            label = {
+                                Text(if (attachedBitmap != null) "Corriger image" else "Créer une image")
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Image,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            modifier = Modifier.testTag("ai_image_mode_chip")
+                        )
+                    }
+                    item(key = "quick_gen_circuit") {
+                        AssistChip(
+                            onClick = {
+                                imageGenMode = false
+                                promptInput = "Fais-moi un schéma électrique complet avec légende et valeurs pour : "
+                            },
+                            label = { Text("Schéma électrique") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Bolt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            modifier = Modifier.testTag("ai_circuit_chip")
+                        )
+                    }
+                    item(key = "quick_gen_diagram") {
+                        AssistChip(
+                            onClick = {
+                                imageGenMode = false
+                                promptInput = "Fais-moi un schéma clair sur : "
+                            },
+                            label = { Text("Créer un schéma") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.AccountTree,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            modifier = Modifier.testTag("ai_diagram_chip")
+                        )
+                    }
                     items(quickPrompts) { (label, prefix) ->
                         AssistChip(
-                            onClick = { promptInput = prefix },
+                            onClick = {
+                                imageGenMode = false
+                                promptInput = prefix
+                            },
                             label = { Text(label) },
                             leadingIcon = {
                                 Icon(
@@ -769,6 +841,7 @@ fun LtbAiScreen(
 
                 // Messages List
                 Box(modifier = Modifier.weight(1f)) {
+                    SeasonalChatBackdrop(season = activeSeason, subtle = true)
                     if (messages.isEmpty() && streamState is AiStreamState.Idle) {
                         Column(
                             modifier = Modifier
@@ -804,12 +877,13 @@ fun LtbAiScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
                                 ) {
+                                    val msgBitmap = localImages[msg.id]
                                     Surface(
                                         shape = RoundedCornerShape(18.dp),
                                         color = when {
-                                            isHighlighted -> MaterialTheme.colorScheme.tertiaryContainer
-                                            isUser -> MaterialTheme.colorScheme.primaryContainer
-                                            else -> MaterialTheme.colorScheme.surface
+                                            isHighlighted -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.96f)
+                                            isUser -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f)
+                                            else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.95f)
                                         },
                                         tonalElevation = if (isUser) 0.dp else 1.dp,
                                         modifier = Modifier
@@ -829,7 +903,7 @@ fun LtbAiScreen(
                                             )
                                             .testTag("ai_msg_${msg.id}")
                                     ) {
-                                        Column(modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = if (isUser) 12.dp else 4.dp)) {
+                                        Column(modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = if (isUser && msgBitmap == null) 12.dp else 4.dp)) {
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -844,49 +918,103 @@ fun LtbAiScreen(
                                                     LtbPillBadge(label = msg.attachmentName)
                                                 }
                                             }
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            Text(
-                                                text = msg.text,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                            if (!isUser && msg.text.isNotBlank()) {
-                                                val isSpeakingMsg = speakingMessageId == msg.id
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            if (msgBitmap != null) {
+                                                Image(
+                                                    bitmap = msgBitmap.asImageBitmap(),
+                                                    contentDescription = msg.attachmentName ?: "Image LTB AI",
+                                                    contentScale = ContentScale.FillWidth,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = 120.dp, max = 320.dp)
+                                                        .clip(RoundedCornerShape(12.dp))
+                                                )
+                                                Spacer(modifier = Modifier.height(6.dp))
+                                            }
+                                            if (isUser) {
+                                                Text(
+                                                    text = msg.text,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            } else if (msg.text.isNotBlank()) {
+                                                RichAiMessageContent(
+                                                    text = msg.text,
+                                                    isStreaming = false,
+                                                    copiedLabel = strings.copiedMessage
+                                                )
+                                            }
+                                            if (msgBitmap != null && isUser) {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
                                                     IconButton(
                                                         onClick = {
-                                                            copyTextToClipboard(context, msg.text)
-                                                            Toast.makeText(context, strings.copiedMessage, Toast.LENGTH_SHORT).show()
+                                                            AiImageStorage.shareImage(context, msg.id, msgBitmap, msg.attachmentName ?: "LTB AI Image")
                                                         },
-                                                        modifier = Modifier.testTag("ai_msg_copy_${msg.id}")
+                                                        modifier = Modifier.testTag("ai_msg_share_${msg.id}")
                                                     ) {
                                                         Icon(
-                                                            imageVector = Icons.Filled.ContentCopy,
-                                                            contentDescription = strings.copyAction,
+                                                            imageVector = Icons.Filled.Share,
+                                                            contentDescription = "Partager",
                                                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                                             modifier = Modifier.size(18.dp)
                                                         )
                                                     }
-                                                    IconButton(
-                                                        onClick = {
-                                                            if (isSpeakingMsg) {
-                                                                voiceController.stopSpeaking()
-                                                                speakingMessageId = null
-                                                            } else {
-                                                                speakingMessageId = msg.id
-                                                                voiceController.speak(msg.text, language, flush = true)
-                                                            }
-                                                        },
-                                                        modifier = Modifier.testTag("ai_msg_listen_${msg.id}")
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = if (isSpeakingMsg) Icons.Filled.Stop else Icons.AutoMirrored.Filled.VolumeUp,
-                                                            contentDescription = if (isSpeakingMsg) strings.stopListeningAction else strings.listenAction,
-                                                            tint = if (isSpeakingMsg) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            modifier = Modifier.size(18.dp)
-                                                        )
+                                                }
+                                            }
+                                            if (!isUser && (msg.text.isNotBlank() || msgBitmap != null)) {
+                                                val isSpeakingMsg = speakingMessageId == msg.id
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    if (msg.text.isNotBlank()) {
+                                                        IconButton(
+                                                            onClick = {
+                                                                copyTextToClipboard(context, cleanMarkdownForCopy(msg.text))
+                                                                Toast.makeText(context, strings.copiedMessage, Toast.LENGTH_SHORT).show()
+                                                            },
+                                                            modifier = Modifier.testTag("ai_msg_copy_${msg.id}")
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Filled.ContentCopy,
+                                                                contentDescription = strings.copyAction,
+                                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                modifier = Modifier.size(18.dp)
+                                                            )
+                                                        }
+                                                        IconButton(
+                                                            onClick = {
+                                                                if (isSpeakingMsg) {
+                                                                    voiceController.stopSpeaking()
+                                                                    speakingMessageId = null
+                                                                } else {
+                                                                    speakingMessageId = msg.id
+                                                                    voiceController.speak(msg.text, language, flush = true)
+                                                                }
+                                                            },
+                                                            modifier = Modifier.testTag("ai_msg_listen_${msg.id}")
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = if (isSpeakingMsg) Icons.Filled.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+                                                                contentDescription = if (isSpeakingMsg) strings.stopListeningAction else strings.listenAction,
+                                                                tint = if (isSpeakingMsg) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                modifier = Modifier.size(18.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    if (msgBitmap != null) {
+                                                        IconButton(
+                                                            onClick = {
+                                                                AiImageStorage.shareImage(context, msg.id, msgBitmap, msg.attachmentName ?: "LTB AI Image")
+                                                            },
+                                                            modifier = Modifier.testTag("ai_msg_share_${msg.id}")
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Filled.Share,
+                                                                contentDescription = "Partager",
+                                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                modifier = Modifier.size(18.dp)
+                                                            )
+                                                        }
                                                     }
                                                     IconButton(
                                                         onClick = {
@@ -916,16 +1044,31 @@ fun LtbAiScreen(
                                 item {
                                     Surface(
                                         shape = RoundedCornerShape(18.dp),
-                                        color = MaterialTheme.colorScheme.surface,
-                                        modifier = Modifier.widthIn(max = 300.dp)
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
+                                        modifier = Modifier.widthIn(max = 310.dp)
                                     ) {
-                                        Column(modifier = Modifier.padding(12.dp)) {
-                                            Text(
-                                                text = strings.aiThinking,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
-                                            Spacer(modifier = Modifier.height(8.dp))
+                                        Column(
+                                            modifier = Modifier.padding(14.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                if (isGeneratingImage) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Image,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = if (isGeneratingImage) "Création de l'image en cours (30–60 s)..." else strings.aiThinking,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
                                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                                         }
                                     }
@@ -934,7 +1077,7 @@ fun LtbAiScreen(
                                 item {
                                     Surface(
                                         shape = RoundedCornerShape(18.dp),
-                                        color = MaterialTheme.colorScheme.surface,
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f),
                                         modifier = Modifier.widthIn(max = 340.dp)
                                     ) {
                                         Column(modifier = Modifier.padding(12.dp)) {
@@ -944,10 +1087,11 @@ fun LtbAiScreen(
                                                 color = MaterialTheme.colorScheme.primary,
                                                 fontWeight = FontWeight.Bold
                                             )
-                                            Spacer(modifier = Modifier.height(4.dp))
-                                            Text(
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            RichAiMessageContent(
                                                 text = streamState.text,
-                                                style = MaterialTheme.typography.bodyMedium
+                                                isStreaming = true,
+                                                copiedLabel = strings.copiedMessage
                                             )
                                         }
                                     }
@@ -1033,8 +1177,8 @@ fun LtbAiScreen(
                     }
                 }
 
-                // Input Bar with seasonal European ambient animation
-                val isBusy = streamState is AiStreamState.Loading || streamState is AiStreamState.Streaming
+                // Input Bar with seasonal European ambient animation & idle winter ice cover
+                val isBusy = streamState is AiStreamState.Loading || streamState is AiStreamState.Streaming || isGeneratingImage
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1044,7 +1188,7 @@ fun LtbAiScreen(
                 ) {
                     SeasonalComposerBox(
                         season = activeSeason,
-                        isActive = promptInput.isNotBlank() || isBusy || isDictating,
+                        isActive = isComposerFocused || promptInput.isNotBlank() || isBusy || isDictating,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -1064,7 +1208,12 @@ fun LtbAiScreen(
                                 onValueChange = { promptInput = it },
                                 placeholder = {
                                     Text(
-                                        text = if (isDictating) strings.voiceListeningHint else strings.aiAskPlaceholder,
+                                        text = when {
+                                            isDictating -> strings.voiceListeningHint
+                                            imageGenMode && attachedBitmap != null -> "Décris la correction sur l'image..."
+                                            imageGenMode -> "Décris l'image à créer..."
+                                            else -> strings.aiAskPlaceholder
+                                        },
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -1081,6 +1230,7 @@ fun LtbAiScreen(
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
+                                    .onFocusChanged { isComposerFocused = it.isFocused }
                                     .testTag("ai_prompt_input")
                             )
                             IconButton(
@@ -1122,14 +1272,26 @@ fun LtbAiScreen(
                                         val docText = attachedDocText
                                         val docName = attachedDocName ?: attachedImageName
                                         val docType = attachedDocType
+                                        val shouldGenerateImage = (
+                                            imageGenMode ||
+                                                AiAssistantViewModel.isExplicitImageGenerationPrompt(
+                                                    textToSend,
+                                                    hasAttachedImage = bmpToSend != null
+                                                )
+                                            ) && docText.isNullOrBlank() && textToSend.isNotBlank()
                                         promptInput = ""
                                         attachedBitmap = null
                                         attachedImageName = null
                                         attachedDocName = null
                                         attachedDocText = null
                                         attachedDocType = "none"
+                                        imageGenMode = false
                                         onClearHighlight()
-                                        onSendPrompt(textToSend, language, docType, docName, bmpToSend, docText)
+                                        if (shouldGenerateImage) {
+                                            onGenerateImage(textToSend, language, bmpToSend, docName)
+                                        } else {
+                                            onSendPrompt(textToSend, language, docType, docName, bmpToSend, docText)
+                                        }
                                     },
                                     enabled = !isBusy && hasContentToSend,
                                     modifier = Modifier.testTag("ai_send_btn")
@@ -1439,7 +1601,8 @@ fun LtbAiScreen(
             cancelLabel = strings.cancelAction,
             onCopy = if (hasText) {
                 {
-                    copyTextToClipboard(context, targetMsg.text)
+                    val cleaned = if (targetMsg.role == "user") targetMsg.text else cleanMarkdownForCopy(targetMsg.text)
+                    copyTextToClipboard(context, cleaned)
                     Toast.makeText(context, strings.copiedMessage, Toast.LENGTH_SHORT).show()
                     selectedMessage = null
                 }

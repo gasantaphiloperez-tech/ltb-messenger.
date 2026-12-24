@@ -23,15 +23,37 @@ const ALLOWED_MODELS = [
   "gemini-2.5-flash"
 ];
 
+const IMAGE_MODELS = [
+  "gemini-nano-banana-2.1",
+  "gemini-3.1-flash-lite-image",
+  "gemini-3-pro-image"
+];
+
 const ALLOWED_MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
+const ALLOWED_AUDIO_MIME_TYPES = new Set([
+  "audio/mpeg",
+  "audio/mp3",
+  "audio/mp4",
+  "audio/m4a",
+  "audio/x-m4a",
+  "audio/wav",
+  "audio/x-wav",
+  "audio/ogg",
+  "audio/aac",
+  "audio/flac",
+  "audio/webm"
+]);
 const VALID_MODEL_REGEX = /^gemini-[a-z0-9._-]{1,64}$/i;
 const VALID_BASE64_REGEX = /^[A-Za-z0-9+/]+={0,2}$/;
 const VALID_HEADER_KEY_REGEX = /^[\x21-\x7E]{10,512}$/;
 const RETRYABLE_STATUSES = new Set([400, 404, 429, 500, 502, 503, 504]);
-const MAX_BODY_BYTES = 6_000_000;
+const MAX_BODY_BYTES = 10_000_000;
 const MAX_IMAGE_BASE64_CHARS = 4_000_000;
+const MAX_AUDIO_BASE64_CHARS = 4_200_000;
 const TOTAL_UPSTREAM_BUDGET_MS = 23_000;
+const TOTAL_IMAGE_BUDGET_MS = 55_000;
 const MAX_ATTEMPT_TIMEOUT_MS = 18_000;
+const MAX_IMAGE_ATTEMPT_TIMEOUT_MS = 45_000;
 
 const BASE_HEADERS = {
   "Content-Type": "application/json; charset=utf-8",
@@ -112,9 +134,15 @@ export default {
       typeof body.imageMimeType === "string"
         ? body.imageMimeType.trim().toLowerCase()
         : "image/jpeg";
+    const audioBase64 =
+      typeof body.audioBase64 === "string" ? body.audioBase64.replace(/\s+/g, "") : "";
+    const audioMimeType =
+      typeof body.audioMimeType === "string"
+        ? body.audioMimeType.trim().toLowerCase()
+        : "audio/mpeg";
 
-    if (!prompt && !imageBase64) {
-      return jsonResponse({ error: "Prompt or image is required." }, 400);
+    if (!prompt && !imageBase64 && !audioBase64) {
+      return jsonResponse({ error: "Prompt, image, or audio is required." }, 400);
     }
     if (imageBase64) {
       if (imageBase64.length > MAX_IMAGE_BASE64_CHARS) {
@@ -126,6 +154,30 @@ export default {
       if (!VALID_BASE64_REGEX.test(imageBase64)) {
         return jsonResponse({ error: "Attached image is not valid base64." }, 400);
       }
+    }
+    if (audioBase64) {
+      if (audioBase64.length > MAX_AUDIO_BASE64_CHARS) {
+        return jsonResponse({ error: "Attached audio is too large (max ~3MB)." }, 413);
+      }
+      if (!ALLOWED_AUDIO_MIME_TYPES.has(audioMimeType)) {
+        return jsonResponse({ error: "Unsupported audio MIME type." }, 400);
+      }
+      if (!VALID_BASE64_REGEX.test(audioBase64)) {
+        return jsonResponse({ error: "Attached audio is not valid base64." }, 400);
+      }
+    }
+
+    const mode = typeof body.mode === "string" ? body.mode.trim().toLowerCase() : "text";
+    if (mode === "image") {
+      if (!prompt) {
+        return jsonResponse({ error: "Prompt is required for image generation." }, 400);
+      }
+      return await handleImageGeneration({
+        geminiKey,
+        prompt: prompt.slice(0, 4000),
+        imageBase64,
+        imageMimeType
+      });
     }
 
     // 4. Build ordered candidate routes (cached winner first, then AQ. -> Vertex first)
@@ -139,16 +191,20 @@ export default {
     const activeCached = cachedRoute && cachedRouteKey === geminiKey ? cachedRoute : null;
     const attempts = buildAttempts(activeCached, geminiKey.startsWith("AQ."), vertexModels, genLangModels);
 
-    const interactionsInput = imageBase64
+    const interactionsInput = imageBase64 || audioBase64
       ? [
-          { type: "image", mime_type: imageMimeType, data: imageBase64 },
-          { type: "text", text: prompt || "Analyze this image." }
+          ...(imageBase64 ? [{ type: "image", mime_type: imageMimeType, data: imageBase64 }] : []),
+          ...(audioBase64 ? [{ type: "audio", mime_type: audioMimeType, data: audioBase64 }] : []),
+          { type: "text", text: prompt || "Analyze the attached media." }
         ]
       : prompt;
 
     const parts = [];
     if (imageBase64) {
       parts.push({ inlineData: { mimeType: imageMimeType, data: imageBase64 } });
+    }
+    if (audioBase64) {
+      parts.push({ inlineData: { mimeType: audioMimeType, data: audioBase64 } });
     }
     if (prompt) {
       parts.push({ text: prompt });
@@ -359,6 +415,129 @@ function sanitizeErrorMessage(message, geminiKey) {
     clean = clean.split(geminiKey).join("[REDACTED]");
   }
   return clean.slice(0, 300);
+}
+
+async function handleImageGeneration({ geminiKey, prompt, imageBase64, imageMimeType }) {
+  const parts = [];
+  if (imageBase64) {
+    parts.push({ inlineData: { mimeType: imageMimeType, data: imageBase64 } });
+  }
+  parts.push({ text: prompt });
+
+  const payload = {
+    contents: [{ role: "user", parts }],
+    generationConfig: {
+      responseModalities: ["TEXT", "IMAGE"]
+    }
+  };
+
+  const hosts = geminiKey.startsWith("AQ.")
+    ? [
+        { kind: "vertex", baseUrl: "https://aiplatform.googleapis.com/v1/publishers/google/models" },
+        { kind: "genlang", baseUrl: "https://generativelanguage.googleapis.com/v1beta/models" }
+      ]
+    : [
+        { kind: "genlang", baseUrl: "https://generativelanguage.googleapis.com/v1beta/models" },
+        { kind: "vertex", baseUrl: "https://aiplatform.googleapis.com/v1/publishers/google/models" }
+      ];
+
+  const deadline = Date.now() + TOTAL_IMAGE_BUDGET_MS;
+  let lastStatus = 502;
+  let lastMessage = "Image generation failed.";
+
+  for (const host of hosts) {
+    let keyRejectedOnHost = false;
+    for (const model of IMAGE_MODELS) {
+      if (keyRejectedOnHost) break;
+      const remainingMs = deadline - Date.now();
+      if (remainingMs < 3_000) break;
+      const timeoutMs = Math.min(MAX_IMAGE_ATTEMPT_TIMEOUT_MS, remainingMs);
+      const url = `${host.baseUrl}/${encodeURIComponent(model)}:generateContent`;
+
+      let upstream;
+      try {
+        upstream = await fetchWithTimeout(
+          url,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": geminiKey
+            },
+            body: JSON.stringify(payload)
+          },
+          timeoutMs
+        );
+      } catch (err) {
+        const isAbort = err && err.name === "AbortError";
+        lastStatus = isAbort ? 504 : 502;
+        lastMessage = isAbort
+          ? "Image generation timed out."
+          : "Upstream AI network error during image generation.";
+        continue;
+      }
+
+      const data = await upstream.json().catch(() => ({}));
+      if (upstream.ok) {
+        const extracted = extractGenerateContentImage(data);
+        if (extracted && extracted.imageBase64) {
+          return jsonResponse(
+            {
+              imageBase64: extracted.imageBase64,
+              imageMimeType: extracted.imageMimeType,
+              text: extracted.text,
+              model
+            },
+            200
+          );
+        }
+        lastStatus = 502;
+        lastMessage = "No image was returned by the model.";
+        continue;
+      }
+
+      const msg =
+        typeof data?.error?.message === "string" && data.error.message.trim()
+          ? data.error.message.trim()
+          : `Upstream image HTTP ${upstream.status}`;
+      lastStatus = upstream.status;
+      lastMessage = sanitizeErrorMessage(msg, geminiKey);
+
+      if (upstream.status === 401 || isExplicitInvalidKeyMessage(msg) || !RETRYABLE_STATUSES.has(upstream.status)) {
+        keyRejectedOnHost = true;
+      }
+    }
+  }
+
+  const safeStatus = lastStatus >= 400 && lastStatus <= 599 ? lastStatus : 502;
+  return jsonResponse({ error: lastMessage }, safeStatus);
+}
+
+function extractGenerateContentImage(data) {
+  const parts = data?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return null;
+  let imageBase64 = "";
+  let imageMimeType = "image/png";
+  const textParts = [];
+  for (const part of parts) {
+    if (!part || part.thought === true) continue;
+    const inline = part.inlineData || part.inline_data;
+    if (inline && typeof inline.data === "string" && inline.data.trim() && !imageBase64) {
+      imageBase64 = inline.data.replace(/\s+/g, "");
+      const rawMime = typeof inline.mimeType === "string" ? inline.mimeType : inline.mime_type;
+      if (typeof rawMime === "string" && rawMime.trim().startsWith("image/")) {
+        imageMimeType = rawMime.trim().toLowerCase();
+      }
+    } else if (typeof part.text === "string" && part.text.trim()) {
+      textParts.push(part.text.trim());
+    }
+  }
+  if (!imageBase64) return null;
+  return {
+    imageBase64,
+    imageMimeType,
+    text: textParts.join("\n").trim()
+  };
 }
 
 function extractGenerateContentText(data) {

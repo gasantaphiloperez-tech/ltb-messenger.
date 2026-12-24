@@ -353,3 +353,115 @@ test("LTB AI sessions and messages: strict owner isolation", async () => {
     bobDb.collection("users").doc(ALICE_UID).collection("ai_messages").get()
   );
 });
+
+test("Detailed private profile fields stay owner-only and enforce age bounds", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 5000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice K.",
+      firstName: "Alice",
+      lastName: "Koyangbo",
+      age: 17,
+      address: "Bangui, Quartier Fouh",
+      phone: "+236 75 00 00 00",
+      className: "Terminale F3",
+      studentId: "LTB-2026-001",
+      schoolName: "Lycée Technique de Bangui",
+      preferredLanguage: "fr",
+      themeMode: "dark",
+      notificationsEnabled: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Invalid age rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).update({
+      age: 5,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Bob cannot read Alice's private details (age, address, phone, studentId)
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+});
+
+test("LTB Bangui announcements: signed-in read/publish, no verifiedOfficial spoofing, author-only edit/delete", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 5000);
+
+  // Unauthenticated denied
+  await assertFails(unauthDb.collection("announcements").get());
+
+  // Spoofing verifiedOfficial = true from client must fail
+  await assertFails(
+    aliceDb.collection("announcements").doc("ann_spoof").set({
+      authorId: ALICE_UID,
+      authorName: "Alice",
+      authorRole: "Élève",
+      title: "Fausse note officielle",
+      body: "Test de spoofing",
+      category: "URGENT",
+      targetClass: "Toutes classes",
+      pinned: true,
+      verifiedOfficial: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Valid announcement create succeeds
+  await assertSucceeds(
+    aliceDb.collection("announcements").doc("ann_valid").set({
+      authorId: ALICE_UID,
+      authorName: "Alice",
+      authorRole: "Déléguée",
+      title: "Réunion des délégués jeudi",
+      body: "Rendez-vous dans la salle polyvalente à 15h.",
+      category: "EVENEMENT",
+      targetClass: "Terminale F3",
+      pinned: false,
+      verifiedOfficial: false,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Bob can read announcements
+  await assertSucceeds(bobDb.collection("announcements").doc("ann_valid").get());
+  await assertSucceeds(bobDb.collection("announcements").get());
+
+  // Bob cannot edit or delete Alice's announcement
+  await assertFails(
+    bobDb.collection("announcements").doc("ann_valid").update({
+      pinned: true,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(bobDb.collection("announcements").doc("ann_valid").delete());
+
+  // Alice cannot elevate her own announcement to verifiedOfficial = true
+  await assertFails(
+    aliceDb.collection("announcements").doc("ann_valid").update({
+      verifiedOfficial: true,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Alice can pin and delete her own announcement
+  await assertSucceeds(
+    aliceDb.collection("announcements").doc("ann_valid").update({
+      pinned: true,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(aliceDb.collection("announcements").doc("ann_valid").delete());
+});
+

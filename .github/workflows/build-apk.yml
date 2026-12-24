@@ -5,9 +5,17 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-debug-apk:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
@@ -64,7 +72,8 @@ jobs:
             fi
           fi
           echo "=== EMPREINTE SHA-1 RELEASE POUR FIREBASE ==="
-          keytool -list -v -keystore my-upload-key.jks -alias upload -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" | grep -E "SHA1:|SHA256:" || true
+          FINGERPRINTS=$(keytool -list -v -keystore my-upload-key.jks -alias upload -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" | grep -E "SHA1:|SHA256:" || true)
+          echo "$FINGERPRINTS"
 
           if [ -n "${ANDROID_HOME:-}" ]; then
             mkdir -p "$ANDROID_HOME/licenses"
@@ -74,9 +83,25 @@ jobs:
 
           gradle :app:assembleRelease --no-daemon --no-build-cache --no-configuration-cache -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8"
 
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          if [ -f "$APK_PATH" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            APK_SIZE=$(du -h "$APK_PATH" | cut -f1)
+            {
+              echo "## LTB Messenger — APK Release prêt"
+              echo "- **Fichier :** \`app-release.apk\`"
+              echo "- **Taille :** $APK_SIZE"
+              echo "- **Empreintes de signature :**"
+              echo '```'
+              echo "$FINGERPRINTS"
+              echo '```'
+              echo "Télécharge l'artefact **LTB-Messenger-Release-APK** ci-dessous pour l'installer sur ton téléphone."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Upload Release APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: LTB-Messenger-Release-APK
           path: '**/app/build/outputs/apk/release/app-release.apk'
+          retention-days: 30
           if-no-files-found: error

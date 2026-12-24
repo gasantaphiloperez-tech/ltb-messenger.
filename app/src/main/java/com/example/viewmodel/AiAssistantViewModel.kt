@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import android.content.Context
 import android.graphics.Bitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -15,6 +16,7 @@ import com.example.data.model.AiStreamState
 import com.example.data.model.AiStudyMode
 import com.example.data.model.UiState
 import com.example.data.repository.AiRepository
+import com.example.tools.AiImageStorage
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -76,6 +78,12 @@ class AiAssistantViewModel(
 
     private val _toolOutputState = MutableStateFlow<AiStreamState>(AiStreamState.Idle)
     val toolOutputState: StateFlow<AiStreamState> = _toolOutputState.asStateFlow()
+
+    private val _localImages = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
+    val localImages: StateFlow<Map<String, Bitmap>> = _localImages.asStateFlow()
+
+    private val _isGeneratingImage = MutableStateFlow(false)
+    val isGeneratingImage: StateFlow<Boolean> = _isGeneratingImage.asStateFlow()
 
     private var activeTurnJob: Job? = null
 
@@ -142,17 +150,22 @@ class AiAssistantViewModel(
         }
     }
 
-    fun deleteSession(session: AiSession) {
+    fun deleteSession(session: AiSession, context: Context? = null) {
         viewModelScope.launch {
             val msgs = allMessagesFlow.value.filter { it.sessionId == session.id }
             repository.deleteSession(session.id, msgs)
+            if (context != null) {
+                val ids = msgs.map { it.id }.toSet()
+                msgs.forEach { AiImageStorage.deleteBitmap(context, it.id) }
+                _localImages.value = _localImages.value.filterKeys { it !in ids }
+            }
             if (_selectedSessionId.value == session.id) {
                 _selectedSessionId.value = null
             }
         }
     }
 
-    fun deleteMessage(message: AiMessage) {
+    fun deleteMessage(message: AiMessage, context: Context? = null) {
         viewModelScope.launch {
             val session = currentSession.value?.takeIf { it.id == message.sessionId }
                 ?: (sessionsState.value as? UiState.Success)?.data?.firstOrNull { it.id == message.sessionId }
@@ -163,6 +176,34 @@ class AiAssistantViewModel(
                 ?.text
                 .orEmpty()
             repository.deleteMessage(session, message.id, remainingSnippet)
+            if (context != null) {
+                AiImageStorage.deleteBitmap(context, message.id)
+                _localImages.value = _localImages.value - message.id
+            }
+        }
+    }
+
+    fun loadCachedImages(context: Context, messages: List<AiMessage>) {
+        val currentMap = _localImages.value
+        val neededIds = messages
+            .filter { it.attachmentType == "image" && it.id !in currentMap }
+            .map { it.id }
+        if (neededIds.isEmpty()) return
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            val loaded = AiImageStorage.loadAllBitmapsForMessages(appContext, neededIds)
+            if (loaded.isNotEmpty()) {
+                _localImages.value = _localImages.value + loaded
+            }
+        }
+    }
+
+    fun cacheUserImage(context: Context, messageId: String, bitmap: Bitmap) {
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            if (AiImageStorage.saveBitmap(appContext, messageId, bitmap) != null) {
+                _localImages.value = _localImages.value + (messageId to bitmap)
+            }
         }
     }
 
@@ -239,11 +280,19 @@ class AiAssistantViewModel(
     fun runToolAnalysis(
         prompt: String,
         language: AppLanguage,
-        attachedImage: Bitmap? = null
+        attachedImage: Bitmap? = null,
+        audioBase64: String? = null,
+        audioMimeType: String? = null
     ) {
         viewModelScope.launch {
             _toolOutputState.value = AiStreamState.Loading
-            val res = repository.generateQuickAiText(prompt, language, attachedImage)
+            val res = repository.generateQuickAiText(
+                prompt = prompt,
+                language = language,
+                attachedImage = attachedImage,
+                audioBase64 = audioBase64,
+                audioMimeType = audioMimeType
+            )
             _toolOutputState.value = res.fold(
                 onSuccess = { AiStreamState.Success(it) },
                 onFailure = { AiStreamState.Error(it.localizedMessage ?: "AI tool error") }
@@ -255,9 +304,67 @@ class AiAssistantViewModel(
         _toolOutputState.value = AiStreamState.Idle
     }
 
+    fun generateImage(
+        context: Context,
+        prompt: String,
+        language: AppLanguage,
+        inputImage: Bitmap? = null,
+        inputImageName: String? = null
+    ) {
+        val cleanPrompt = prompt.trim()
+        if (cleanPrompt.isBlank()) return
+        val appContext = context.applicationContext
+        activeTurnJob?.cancel()
+        activeTurnJob = viewModelScope.launch {
+            var session = currentSession.value
+            if (session == null) {
+                val createdId = repository.createSession(
+                    cleanPrompt.lineSequence().firstOrNull().orEmpty().take(48).ifBlank { "LTB AI" }
+                ).getOrElse { err ->
+                    _streamState.value = AiStreamState.Error(err.localizedMessage ?: "Failed to create session")
+                    return@launch
+                }
+                _selectedSessionId.value = createdId
+                session = AiSession(id = createdId, userId = currentUserId, title = "LTB AI")
+            }
+
+            _isGeneratingImage.value = true
+            _streamState.value = AiStreamState.Loading
+
+            try {
+                val result = repository.generateImageTurn(
+                    session = session,
+                    prompt = cleanPrompt,
+                    language = language,
+                    inputImage = inputImage,
+                    inputImageName = inputImageName
+                )
+                result.fold(
+                    onSuccess = { outcome ->
+                        val updates = mutableMapOf<String, Bitmap>()
+                        if (inputImage != null) {
+                            AiImageStorage.saveBitmap(appContext, outcome.userMessageId, inputImage)
+                            updates[outcome.userMessageId] = inputImage
+                        }
+                        AiImageStorage.saveBitmap(appContext, outcome.modelMessageId, outcome.bitmap)
+                        updates[outcome.modelMessageId] = outcome.bitmap
+                        _localImages.value = _localImages.value + updates
+                        _streamState.value = AiStreamState.Success(outcome.caption)
+                    },
+                    onFailure = { err ->
+                        _streamState.value = AiStreamState.Error(err.localizedMessage ?: "Image generation failed")
+                    }
+                )
+            } finally {
+                _isGeneratingImage.value = false
+            }
+        }
+    }
+
     fun cancelActiveTurn() {
         activeTurnJob?.cancel()
         activeTurnJob = null
+        _isGeneratingImage.value = false
         val current = _streamState.value
         if (current is AiStreamState.Loading || current is AiStreamState.Streaming) {
             _streamState.value = AiStreamState.Idle
@@ -267,6 +374,32 @@ class AiAssistantViewModel(
     fun clearStreamError() {
         if (_streamState.value is AiStreamState.Error) {
             _streamState.value = AiStreamState.Idle
+        }
+    }
+
+    companion object {
+        private val DIAGRAM_KEYWORD_REGEX = Regex(
+            """\b(sch[eé]ma|diagramme?|graphique|camembert|histogramme|organigramme|frise|cycle|tableau|chart|diagram|flowchart|timeline|mindmap|mind map|gr[aá]fico|esquema|fluxograma)\b""",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val IMAGE_GEN_INTENT_REGEX = Regex(
+            """(g[eé]n[eè]re[rz]?|cr[eé]e[rz]?|fais|produis|dessine[rz]?|illustre[rz]?|generate|create|draw|make|paint|render|crea|genera|dibuja|cria|gera|desenha)\s+(moi\s+|me\s+)?(une?\s+|l'|un\s+|an?\s+|the\s+|uma?\s+)?(jolie\s+|belle\s+|beau\s+|super\s+|petite?\s+|nouvelle?\s+|vrai[e]?\s+)?(image|photo|illustration|dessin|portrait|logo|affiche|poster|paysage|sc[eè]ne|avatar|fond\s+d'[eé]cran|wallpaper|picture|artwork|painting|drawing|landscape|scene|imagen|ilustraci[oó]n|paisaje|imagem|desenho|cen[aá]rio)\b""",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val IMAGE_EDIT_INTENT_REGEX = Regex(
+            """\b(corrige[rz]?|modifie[rz]?|retouche[rz]?|am[eé]liore[rz]?|restaure[rz]?|nettoie[rz]?|enl[eè]ve[rz]?|supprime[rz]?|remplace[rz]?|change[rz]?|recolore[rz]?|transforme[rz]?|edit|fix|retouch|enhance|remove|replace|restore|clean up|mejora|edita|corrige)\b.*\b(image|photo|fond|arri[eè]re-plan|couleur|lumi[eè]re|visage|texte|dessin|picture|background|color)\b""",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun isExplicitImageGenerationPrompt(prompt: String, hasAttachedImage: Boolean = false): Boolean {
+            val trimmed = prompt.trim()
+            if (trimmed.isEmpty()) return false
+            if (DIAGRAM_KEYWORD_REGEX.containsMatchIn(trimmed)) return false
+            if (IMAGE_GEN_INTENT_REGEX.containsMatchIn(trimmed)) return true
+            if (hasAttachedImage && IMAGE_EDIT_INTENT_REGEX.containsMatchIn(trimmed)) return true
+            return false
         }
     }
 }

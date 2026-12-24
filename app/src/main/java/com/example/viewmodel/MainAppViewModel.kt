@@ -152,12 +152,44 @@ class MainAppViewModel(
         }
     }
 
+    fun setAccentPalette(palette: com.example.data.model.AppAccentPalette) {
+        viewModelScope.launch {
+            preferencesManager.setAccentPalette(palette)
+        }
+    }
+
+    fun setFontStyle(style: com.example.data.model.AppFontStyle) {
+        viewModelScope.launch {
+            preferencesManager.setFontStyle(style)
+        }
+    }
+
+    fun setWallpaperStyle(style: com.example.data.model.AppWallpaperStyle) {
+        viewModelScope.launch {
+            preferencesManager.setWallpaperStyle(style)
+        }
+    }
+
+    fun setAnimationsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesManager.setAnimationsEnabled(enabled)
+        }
+    }
+
     fun updateProfile(
         displayName: String,
         bio: String,
         roleLabel: String,
         photoUrl: String?,
-        discoverable: Boolean
+        discoverable: Boolean,
+        firstName: String = "",
+        lastName: String = "",
+        age: Int? = null,
+        address: String = "",
+        phone: String = "",
+        className: String = "",
+        studentId: String = "",
+        schoolName: String = ""
     ) {
         viewModelScope.launch {
             val result = messagingRepository.updateProfile(
@@ -166,7 +198,15 @@ class MainAppViewModel(
                 bio = bio,
                 roleLabel = roleLabel,
                 photoUrl = photoUrl,
-                discoverable = discoverable
+                discoverable = discoverable,
+                firstName = firstName,
+                lastName = lastName,
+                age = age,
+                address = address,
+                phone = phone,
+                className = className,
+                studentId = studentId,
+                schoolName = schoolName
             )
             _statusMessage.value = result.fold(
                 onSuccess = { "OK" },

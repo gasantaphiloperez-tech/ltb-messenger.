@@ -7,6 +7,14 @@
       "properties": {
         "userId": { "type": "string", "description": "Firebase Auth UID" },
         "displayName": { "type": "string", "description": "User display name" },
+        "firstName": { "type": "string", "description": "Private first name" },
+        "lastName": { "type": "string", "description": "Private last name" },
+        "age": { "type": "integer", "description": "Private age (10..120)" },
+        "address": { "type": "string", "description": "Private home address / district" },
+        "phone": { "type": "string", "description": "Private phone number" },
+        "className": { "type": "string", "description": "Class or technical track" },
+        "studentId": { "type": "string", "description": "Private student registration number" },
+        "schoolName": { "type": "string", "description": "School name (e.g. Lycée Technique de Bangui)" },
         "email": { "type": "string", "description": "User email address (PII)" },
         "photoUrl": { "type": "string", "description": "Profile avatar URL or encoded URI" },
         "bio": { "type": "string", "description": "Short student or personal bio" },
@@ -37,6 +45,8 @@
         "photoUrl": { "type": "string", "description": "Avatar URL" },
         "bio": { "type": "string", "description": "Public status or study focus" },
         "roleLabel": { "type": "string", "description": "Student, teacher, or member badge" },
+        "className": { "type": "string", "description": "Class or technical track" },
+        "schoolName": { "type": "string", "description": "School name" },
         "discoverable": { "type": "boolean", "description": "Whether user appears in chat directory" },
         "online": { "type": "boolean", "description": "Online presence flag" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -120,6 +130,25 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "sessionId", "sessionTitle", "role", "text", "attachmentType", "createdAt", "updatedAt"]
+    },
+    "SchoolAnnouncement": {
+      "title": "SchoolAnnouncement",
+      "description": "Information sharing notice for Lycée Technique de Bangui.",
+      "type": "object",
+      "properties": {
+        "authorId": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorRole": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "category": { "type": "string", "enum": ["URGENT", "EXAMENS", "EMPLOI_DU_TEMPS", "ADMINISTRATION", "EVENEMENT", "COURS"] },
+        "targetClass": { "type": "string" },
+        "pinned": { "type": "boolean" },
+        "verifiedOfficial": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authorId", "authorName", "authorRole", "title", "body", "category", "targetClass", "pinned", "verifiedOfficial", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -146,6 +175,10 @@
     "/users/{userId}/ai_messages/{messageId}": {
       "schema": { "$ref": "#/entities/AiMessage" },
       "description": "LTB AI messages across all sessions enabling fast advanced keyword search."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/SchoolAnnouncement" },
+      "description": "Shared Lycée Technique de Bangui information and announcement board."
     }
   }
 }
