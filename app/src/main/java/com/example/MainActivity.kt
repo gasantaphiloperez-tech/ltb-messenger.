@@ -76,6 +76,7 @@ import com.example.data.model.UiState
 import com.example.data.repository.AiRepository
 import com.example.data.repository.AnnouncementsRepository
 import com.example.data.repository.MessagingRepository
+import com.example.ui.screens.AiMemoryAndTasksScreen
 import com.example.ui.screens.ApkBuilderToolScreen
 import com.example.ui.screens.AppToolRoute
 import com.example.ui.screens.AuthScreen
@@ -83,6 +84,7 @@ import com.example.ui.screens.CalculatorToolScreen
 import com.example.ui.screens.ChatRoomScreen
 import com.example.ui.screens.ChatsListScreen
 import com.example.ui.screens.DocumentReaderToolScreen
+import com.example.ui.screens.ExcelToolScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.IndustrialCircuitSimulatorScreen
 import com.example.ui.screens.LtbAiScreen
@@ -92,6 +94,8 @@ import com.example.ui.screens.SchoolAnnouncementsScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SetupGuideScreen
 import com.example.ui.screens.WordGeneratorToolScreen
+import java.text.SimpleDateFormat
+import java.util.Locale
 import com.example.ui.theme.LtbMessengerTheme
 import com.example.viewmodel.AiAssistantViewModel
 import com.example.viewmodel.AnnouncementsViewModel
@@ -371,6 +375,9 @@ private fun AuthenticatedAppShell(
     val aiToolOutputState by aiViewModel.toolOutputState.collectAsStateWithLifecycle()
     val aiLocalImages by aiViewModel.localImages.collectAsStateWithLifecycle()
     val aiIsGeneratingImage by aiViewModel.isGeneratingImage.collectAsStateWithLifecycle()
+    val aiMemoriesState by aiViewModel.memoriesState.collectAsStateWithLifecycle()
+    val aiTasksState by aiViewModel.tasksState.collectAsStateWithLifecycle()
+    val aiToolBanner by aiViewModel.lastToolBanner.collectAsStateWithLifecycle()
 
     val activeChatId by chatsViewModel.activeChatId.collectAsStateWithLifecycle()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -404,8 +411,14 @@ private fun AuthenticatedAppShell(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> isAppInForegroundRef.set(true)
-                Lifecycle.Event.ON_PAUSE -> isAppInForegroundRef.set(false)
+                Lifecycle.Event.ON_RESUME -> {
+                    isAppInForegroundRef.set(true)
+                    mainViewModel.updatePresence(true)
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    isAppInForegroundRef.set(false)
+                    mainViewModel.updatePresence(false)
+                }
                 else -> Unit
             }
         }
@@ -666,6 +679,23 @@ private fun AuthenticatedAppShell(
                     }
 
                     composable(LtbRoutes.CHAT_ROOM) {
+                        val allChats = (chatsState as? UiState.Success)?.data.orEmpty()
+                        val peerUid = activeChat?.takeIf { !it.group }
+                            ?.memberUids?.firstOrNull { it != currentUserId }
+                        val peerProfile = peerUid?.let { uid ->
+                            discoverableUsers.firstOrNull { it.userId == uid }
+                        }
+                        val peerSubtitle = remember(peerProfile) {
+                            when {
+                                peerProfile == null -> null
+                                peerProfile.showOnlineStatus && peerProfile.online -> "En ligne"
+                                peerProfile.showLastSeen && peerProfile.lastSeenAt != null -> {
+                                    val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+                                    "Vu à ${fmt.format(peerProfile.lastSeenAt.toDate())}"
+                                }
+                                else -> null
+                            }
+                        }
                         ChatRoomScreen(
                             chat = activeChat,
                             messagesState = activeMessages,
@@ -687,10 +717,37 @@ private fun AuthenticatedAppShell(
                                     durationMs = duration
                                 )
                             },
-                            onMarkRead = chatsViewModel::markMessagesAsRead,
+                            onMarkRead = { chatId, msgs ->
+                                chatsViewModel.markMessagesAsRead(
+                                    chatId = chatId,
+                                    messages = msgs,
+                                    sendReadReceipt = privateProfile?.readReceiptsEnabled ?: true
+                                )
+                            },
                             onDeleteMessageForMe = chatsViewModel::deleteMessageForMe,
                             onDeleteMessageForEveryone = chatsViewModel::deleteMessageForEveryone,
-                            seasonalEffectMode = preferences.seasonalEffectMode
+                            seasonalEffectMode = preferences.seasonalEffectMode,
+                            availableChats = allChats,
+                            peerSubtitle = peerSubtitle,
+                            onReactMessage = chatsViewModel::toggleReaction,
+                            onEditMessage = chatsViewModel::editMessage,
+                            onForwardMessage = { targetChat, original ->
+                                chatsViewModel.forwardMessage(
+                                    targetChat = targetChat,
+                                    senderName = privateProfile?.displayName ?: "Utilisateur",
+                                    original = original
+                                )
+                            },
+                            onSendReplyMessage = { chat, text, replyId, replySender, replyText ->
+                                chatsViewModel.sendMessage(
+                                    chat = chat,
+                                    senderName = privateProfile?.displayName ?: "Utilisateur",
+                                    text = text,
+                                    replyToMessageId = replyId,
+                                    replyToSenderName = replySender,
+                                    replyToText = replyText
+                                )
+                            }
                         )
                     }
 
@@ -762,7 +819,10 @@ private fun AuthenticatedAppShell(
                                     inputImageName = inputName
                                 )
                             },
-                            onLoadLocalImages = { msgs -> aiViewModel.loadCachedImages(context, msgs) }
+                            onLoadLocalImages = { msgs -> aiViewModel.loadCachedImages(context, msgs) },
+                            onOpenMemoryAndTasks = { navController.navigate(AppToolRoute.AI_HUB.route) },
+                            toolBanner = aiToolBanner,
+                            onClearToolBanner = aiViewModel::clearToolBanner
                         )
                     }
 
@@ -814,7 +874,13 @@ private fun AuthenticatedAppShell(
                             onAnimationsEnabledChange = mainViewModel::setAnimationsEnabled,
                             onNotificationsToggle = mainViewModel::setNotificationsEnabled,
                             onSaveAiApiKey = mainViewModel::setAiApiKey,
-                            onBack = { navController.popBackStack() }
+                            onBack = { navController.popBackStack() },
+                            showOnlineStatus = privateProfile?.showOnlineStatus ?: true,
+                            showLastSeen = privateProfile?.showLastSeen ?: true,
+                            readReceiptsEnabled = privateProfile?.readReceiptsEnabled ?: true,
+                            onPrivacyChange = { showOnline, showLast, readReceipts ->
+                                mainViewModel.updatePrivacySettings(showOnline, showLast, readReceipts)
+                            }
                         )
                     }
 
@@ -862,6 +928,32 @@ private fun AuthenticatedAppShell(
                             onAnalyzeMediaWithAi = { prompt, lang, bmp, audioB64, audioMime ->
                                 aiViewModel.runToolAnalysis(prompt, lang, bmp, audioB64, audioMime)
                             }
+                        )
+                    }
+
+                    composable(AppToolRoute.AI_HUB.route) {
+                        AiMemoryAndTasksScreen(
+                            memoriesState = aiMemoriesState,
+                            tasksState = aiTasksState,
+                            onSaveMemory = aiViewModel::saveMemory,
+                            onUpdateMemory = aiViewModel::updateMemory,
+                            onDeleteMemory = aiViewModel::deleteMemory,
+                            onCreateTask = aiViewModel::createTask,
+                            onRunTask = { task, lang -> aiViewModel.runTask(context, task, lang) },
+                            onPauseTask = aiViewModel::pauseTask,
+                            onConfirmTask = aiViewModel::confirmTask,
+                            onDeleteTask = aiViewModel::deleteTask,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable(AppToolRoute.EXCEL_GEN.route) {
+                        ExcelToolScreen(
+                            aiState = aiToolOutputState,
+                            onGenerateWithAi = { prompt, lang ->
+                                aiViewModel.runToolAnalysis(prompt, lang, null)
+                            },
+                            onBack = { navController.popBackStack() }
                         )
                     }
 

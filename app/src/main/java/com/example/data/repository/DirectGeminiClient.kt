@@ -170,7 +170,7 @@ class DirectGeminiClient(
                     .build()
                 try {
                     imageClient.newCall(request).execute().use { response ->
-                        val rawBody = response.body?.string().orEmpty()
+                        val rawBody = response.body?.bytes()?.toString(Charsets.UTF_8).orEmpty()
                         if (!response.isSuccessful) {
                             lastError = extractErrorMessage(rawBody, "Image HTTP ${response.code}")
                             if (response.code == 401 || isExplicitInvalidKeyMessage(lastError)) {
@@ -460,7 +460,7 @@ class DirectGeminiClient(
         client.newCall(request).execute().use { response ->
             val contentType = response.header("Content-Type").orEmpty().lowercase()
             if (!response.isSuccessful) {
-                val rawErr = response.body?.string().orEmpty()
+                val rawErr = response.body?.bytes()?.toString(Charsets.UTF_8).orEmpty()
                 val msg = extractErrorMessage(rawErr, "Gemini Interactions HTTP ${response.code}")
                 return AttemptOutcome.Failed(
                     statusCode = response.code,
@@ -473,7 +473,7 @@ class DirectGeminiClient(
                 val body = response.body ?: return AttemptOutcome.Failed(200, "Empty stream body.", false)
                 val accumulated = StringBuilder()
                 var lastEmitMs = 0L
-                body.charStream().buffered().useLines { lines ->
+                body.byteStream().bufferedReader(Charsets.UTF_8).useLines { lines ->
                     for (line in lines) {
                         val data = extractSseDataPayload(line) ?: continue
                         if (data == "[DONE]") break
@@ -504,7 +504,7 @@ class DirectGeminiClient(
                 return AttemptOutcome.Failed(200, "LTB AI returned an empty response.", false)
             }
 
-            val rawBody = response.body?.string().orEmpty()
+            val rawBody = response.body?.bytes()?.toString(Charsets.UTF_8).orEmpty()
             var parsed = runCatching { JSONObject(rawBody) }.getOrNull()
             var reply = extractInteractionsApiText(parsed)
             val interactionId = parsed?.optString("id").orEmpty()
@@ -520,7 +520,7 @@ class DirectGeminiClient(
                     .build()
                 client.newCall(pollReq).execute().use { pollResp ->
                     if (pollResp.isSuccessful) {
-                        parsed = runCatching { JSONObject(pollResp.body?.string().orEmpty()) }.getOrNull()
+                        parsed = runCatching { JSONObject(pollResp.body?.bytes()?.toString(Charsets.UTF_8).orEmpty()) }.getOrNull()
                         status = parsed?.optString("status").orEmpty().lowercase()
                         reply = extractInteractionsApiText(parsed)
                     } else {
@@ -618,7 +618,7 @@ class DirectGeminiClient(
         client.newCall(request).execute().use { response ->
             val contentType = response.header("Content-Type").orEmpty().lowercase()
             if (!response.isSuccessful) {
-                val rawErr = response.body?.string().orEmpty()
+                val rawErr = response.body?.bytes()?.toString(Charsets.UTF_8).orEmpty()
                 val msg = extractErrorMessage(rawErr, "Gemini HTTP ${response.code}")
                 return AttemptOutcome.Failed(
                     statusCode = response.code,
@@ -631,7 +631,7 @@ class DirectGeminiClient(
                 val body = response.body ?: return AttemptOutcome.Failed(200, "Empty stream body.", false)
                 val accumulated = StringBuilder()
                 var lastEmitMs = 0L
-                body.charStream().buffered().useLines { lines ->
+                body.byteStream().bufferedReader(Charsets.UTF_8).useLines { lines ->
                     for (line in lines) {
                         val data = extractSseDataPayload(line) ?: continue
                         if (data == "[DONE]") break
@@ -654,7 +654,7 @@ class DirectGeminiClient(
                 return AttemptOutcome.Failed(200, "LTB AI returned an empty response.", false)
             }
 
-            val rawBody = response.body?.string().orEmpty()
+            val rawBody = response.body?.bytes()?.toString(Charsets.UTF_8).orEmpty()
             val reply = extractGenerateContentText(runCatching { JSONObject(rawBody) }.getOrNull()).trim()
             return if (reply.isNotBlank()) {
                 onChunk(reply)
@@ -679,7 +679,7 @@ class DirectGeminiClient(
                 .build()
             discoveryClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@use emptyList<String>()
-                val arr = JSONObject(response.body?.string().orEmpty()).optJSONArray("models")
+                val arr = JSONObject(response.body?.bytes()?.toString(Charsets.UTF_8).orEmpty()).optJSONArray("models")
                     ?: return@use emptyList<String>()
                 val list = mutableListOf<String>()
                 for (i in 0 until arr.length()) {
@@ -847,7 +847,13 @@ class DirectGeminiClient(
                     appendLine("Learner profile level: $cleanLevel. Adapt vocabulary and examples to match this level.")
                 }
                 appendLine("Tone: warm, patient, encouraging, disciplined, and respectful. Keep writing crisp, clear, and well-structured; avoid dense walls of text and stiff filler phrases.")
-                appendLine("Formatting rules: Write cleanly like a professional teacher. Use short paragraphs, clear section headings, concise bullet points, and tables when comparing data. Never surround random words with unnecessary asterisks or decorative hash clutter.")
+                appendLine("Formatting and style rules (STRICT — write naturally like ChatGPT):")
+                appendLine("- Write naturally with clear, simple, human-readable sentences, proper French accents (é, è, ê, à, ç, ô, ù, œ), short paragraphs, clear headings, concise bullet points, and tables when comparing data.")
+                appendLine("- NEVER use LaTeX math delimiters ($...$, $$...$$, \\(...\\), \\[...\\]) or LaTeX commands (\\frac, \\times, \\cdot, \\sqrt, \\Omega, \\text, etc.). Write formulas directly using clean Unicode symbols: ×, ÷, √, Ω, ², ³, ≤, ≥, ≠, ≈, →, Δ, π, α, β, θ, μ (example: U = R × I, P = U² / R, R = 100 Ω).")
+                appendLine("- NEVER use $ or € symbols as decoration, bullet markers, or separators. Only write $ or € when genuinely talking about money or prices (e.g., 25 €, 10 $).")
+                appendLine("- NEVER display raw technical tags, HTML tags (<br>, <b>), internal variables, raw JSON, or code snippets in ordinary answers. Only include a code block when the user explicitly asks about programming/code (or the required ```diagram block when a diagram/schematic is requested).")
+                appendLine("- Never surround random words with unnecessary asterisks or decorative hash clutter.")
+                appendLine("- You may include a few simple, appropriate emojis occasionally when they improve clarity and warmth (for example: ✅, 💡, 📌, 📘).")
                 appendLine("Diagrams and electrical schematics: Whenever the user asks for a diagram, schema, chart, cycle, timeline, hierarchy, organigram, comparison, OR an electrical/physics circuit schematic, include ONE fenced block tagged ```diagram containing strictly valid JSON matching this schema: {\"type\":\"flowchart|cycle|bar|pie|timeline|hierarchy|comparison|circuit\",\"title\":\"Short title\",\"unit\":\"optional unit\",\"items\":[{\"label\":\"Component or step\",\"detail\":\"Short note or formula\",\"value\":10}]} (include numeric \"value\" for bar/pie/circuit ratings, max 8 items). For \"circuit\", list the generator/battery first (e.g. \"Pile 9V\"), followed by components like \"Interrupteur\", \"Résistance 100 Ω\", \"Lampe\", \"Condensateur\", \"Diode LED\", \"Ampèremètre\", \"Voltmètre\", \"Moteur\", or \"Masse\". Never use ASCII art diagrams.")
                 appendLine("Honesty and boundaries: Always be transparent that you are an AI software tool. Never claim or pretend to have consciousness, feelings, personal thoughts, or to be a real human, parent, or guardian. If a user shares emotional distress, personal difficulties, or major life decisions, respond calmly and encourage them to talk with their real parents, teachers, or a trusted adult.")
                 append(modeGuidance)

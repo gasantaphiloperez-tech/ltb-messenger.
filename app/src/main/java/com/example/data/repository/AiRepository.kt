@@ -10,6 +10,7 @@ import com.example.core.isValidGeminiApiKeyFormat
 import com.example.core.normalizeGeminiApiKey
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.handleFirestoreError
+import com.example.data.model.AiMemoryItem
 import com.example.data.model.AiMessage
 import com.example.data.model.AiSearchDateFilter
 import com.example.data.model.AiSearchQuery
@@ -18,6 +19,9 @@ import com.example.data.model.AiSearchRoleFilter
 import com.example.data.model.AiSearchTypeFilter
 import com.example.data.model.AiSession
 import com.example.data.model.AiStudyMode
+import com.example.data.model.AiTaskItem
+import com.example.data.model.AiToolCall
+import com.example.tools.AiToolEngine
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.ai.GenerativeModel
@@ -131,13 +135,19 @@ class AiRepository(
         }
     }
 
+    private data class RelayTextOutcome(
+        val text: String,
+        val toolCalls: List<AiToolCall> = emptyList()
+    )
+
     private suspend fun callRelayEndpoint(
         relayUrl: String,
         prompt: String,
         attachedImage: Bitmap?,
         audioBase64: String? = null,
-        audioMimeType: String? = null
-    ): String {
+        audioMimeType: String? = null,
+        enableTools: Boolean = false
+    ): RelayTextOutcome {
         val user = auth.currentUser
             ?: throw IllegalStateException("User must be signed in with Google before using LTB AI.")
         val idToken = user.getIdToken(false).await().token
@@ -145,6 +155,9 @@ class AiRepository(
 
         val bodyJson = JSONObject().apply {
             put("prompt", prompt.take(16000))
+            if (enableTools) {
+                put("enableTools", true)
+            }
             if (attachedImage != null) {
                 val jpegBytes = withContext(Dispatchers.Default) {
                     val out = ByteArrayOutputStream()
@@ -170,18 +183,43 @@ class AiRepository(
 
         return withContext(Dispatchers.IO) {
             relayClient.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
+                val rawBody = response.body?.bytes()?.toString(Charsets.UTF_8).orEmpty()
                 val parsed = runCatching { JSONObject(rawBody) }.getOrNull()
                 if (!response.isSuccessful) {
                     val errMsg = parsed?.optString("error").orEmpty()
                         .ifBlank { "LTB AI relay HTTP ${response.code}" }
                     throw IllegalStateException(errMsg)
                 }
+                val parsedToolCalls = mutableListOf<AiToolCall>()
+                val toolCallsArray = parsed?.optJSONArray("toolCalls")
+                if (toolCallsArray != null) {
+                    for (i in 0 until toolCallsArray.length()) {
+                        val obj = toolCallsArray.optJSONObject(i) ?: continue
+                        val name = obj.optString("name").trim()
+                        if (name.isEmpty()) continue
+                        val argsObj = obj.optJSONObject("args")
+                        val argsMap = mutableMapOf<String, String>()
+                        if (argsObj != null) {
+                            val keys = argsObj.keys()
+                            while (keys.hasNext()) {
+                                val k = keys.next()
+                                val v = argsObj.opt(k)
+                                if (v != null && v != JSONObject.NULL) {
+                                    argsMap[k] = v.toString()
+                                }
+                            }
+                        }
+                        parsedToolCalls.add(AiToolCall(name = name, args = argsMap))
+                    }
+                }
                 val text = parsed?.optString("text").orEmpty().trim()
-                if (text.isBlank()) {
+                if (text.isBlank() && parsedToolCalls.isEmpty()) {
                     throw IllegalStateException("LTB AI relay returned an empty response.")
                 }
-                text
+                RelayTextOutcome(
+                    text = text.ifBlank { "Action LTB AI préparée et ajoutée à ton suivi." },
+                    toolCalls = parsedToolCalls
+                )
             }
         }
     }
@@ -220,7 +258,7 @@ class AiRepository(
 
         return withContext(Dispatchers.IO) {
             relayImageClient.newCall(request).execute().use { response ->
-                val rawBody = response.body?.string().orEmpty()
+                val rawBody = response.body?.bytes()?.toString(Charsets.UTF_8).orEmpty()
                 val parsed = runCatching { JSONObject(rawBody) }.getOrNull()
                 if (!response.isSuccessful) {
                     val errMsg = parsed?.optString("error").orEmpty()
@@ -473,6 +511,223 @@ class AiRepository(
         }
     }
 
+    fun observeMemories(userId: String): Flow<List<AiMemoryItem>> = flow {
+        val path = "users/$userId/ai_memories"
+        emitAll(
+            db.collection("users").document(userId).collection("ai_memories")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(
+                        AiMemoryItem::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(
+                        compareByDescending<AiMemoryItem> { it.persistence == "persistent" }
+                            .thenByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+                    )
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun upsertMemory(
+        memoryId: String? = null,
+        title: String,
+        content: String,
+        category: String = "fact",
+        persistence: String = "persistent"
+    ): Result<String> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val safeCategory = if (category in setOf("preference", "fact", "project", "task")) category else "fact"
+        val safePersistence = if (persistence in setOf("persistent", "temporary")) persistence else "persistent"
+        val safeTitle = title.trim().ifBlank { "Mémoire LTB AI" }.take(100)
+        val safeContent = content.trim().take(1000)
+        if (safeContent.isEmpty()) return Result.failure(IllegalArgumentException("Memory content cannot be empty"))
+
+        val targetId = memoryId?.takeIf { it.isNotBlank() }
+            ?: "mem_${UUID.randomUUID().toString().replace("-", "").take(20)}"
+        val ref = db.collection("users").document(uid).collection("ai_memories").document(targetId)
+        return try {
+            if (memoryId.isNullOrBlank()) {
+                ref.set(
+                    mapOf(
+                        "userId" to uid,
+                        "title" to safeTitle,
+                        "content" to safeContent,
+                        "category" to safeCategory,
+                        "persistence" to safePersistence,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                ref.update(
+                    mapOf(
+                        "title" to safeTitle,
+                        "content" to safeContent,
+                        "category" to safeCategory,
+                        "persistence" to safePersistence,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(targetId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, if (memoryId.isNullOrBlank()) OperationType.CREATE else OperationType.UPDATE, ref.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteMemory(memoryId: String): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val ref = db.collection("users").document(uid).collection("ai_memories").document(memoryId)
+        return try {
+            ref.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, ref.path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeTasks(userId: String): Flow<List<AiTaskItem>> = flow {
+        val path = "users/$userId/ai_tasks"
+        emitAll(
+            db.collection("users").document(userId).collection("ai_tasks")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(
+                        AiTaskItem::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val exceptionToLog = firestoreError ?: (error as? Exception)
+                    if (exceptionToLog != null && auth.currentUser?.uid == userId) {
+                        handleFirestoreError(exceptionToLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun createTask(
+        title: String,
+        prompt: String,
+        taskType: String = "analysis",
+        requiresConfirmation: Boolean = false
+    ): Result<AiTaskItem> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val safeType = if (taskType in setOf("pdf", "word", "excel", "research", "analysis")) taskType else "analysis"
+        val safeTitle = title.trim().ifBlank { "Tâche LTB AI" }.take(120)
+        val safePrompt = prompt.trim().take(4000)
+        if (safePrompt.isEmpty()) return Result.failure(IllegalArgumentException("Task prompt cannot be empty"))
+
+        val taskId = "tsk_${UUID.randomUUID().toString().replace("-", "").take(20)}"
+        val initialStatus = if (requiresConfirmation) "needs_confirmation" else "pending"
+        val ref = db.collection("users").document(uid).collection("ai_tasks").document(taskId)
+        return try {
+            ref.set(
+                mapOf(
+                    "userId" to uid,
+                    "title" to safeTitle,
+                    "prompt" to safePrompt,
+                    "taskType" to safeType,
+                    "status" to initialStatus,
+                    "progress" to 0,
+                    "resultSummary" to "",
+                    "requiresConfirmation" to requiresConfirmation,
+                    "confirmed" to !requiresConfirmation,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(
+                AiTaskItem(
+                    id = taskId,
+                    userId = uid,
+                    title = safeTitle,
+                    prompt = safePrompt,
+                    taskType = safeType,
+                    status = initialStatus,
+                    progress = 0,
+                    resultSummary = "",
+                    requiresConfirmation = requiresConfirmation,
+                    confirmed = !requiresConfirmation
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, ref.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateTask(
+        taskId: String,
+        title: String? = null,
+        status: String? = null,
+        progress: Int? = null,
+        resultSummary: String? = null,
+        outputFileName: String? = null,
+        confirmed: Boolean? = null
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val ref = db.collection("users").document(uid).collection("ai_tasks").document(taskId)
+        val updates = mutableMapOf<String, Any>(
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        title?.let { updates["title"] = it.trim().ifBlank { "Tâche LTB AI" }.take(120) }
+        status?.takeIf { it in setOf("pending", "running", "paused", "completed", "failed", "needs_confirmation") }
+            ?.let { updates["status"] = it }
+        progress?.let { updates["progress"] = AiToolEngine.validateTaskProgress(it) }
+        resultSummary?.let { updates["resultSummary"] = it.take(4000) }
+        outputFileName?.takeIf { it.isNotBlank() }?.let { updates["outputFileName"] = it.take(200) }
+        confirmed?.let { updates["confirmed"] = it }
+
+        return try {
+            ref.update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, ref.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteTask(taskId: String): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
+        val ref = db.collection("users").document(uid).collection("ai_tasks").document(taskId)
+        return try {
+            ref.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, ref.path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun streamAssistantTurn(
         session: AiSession,
         historyMessages: List<AiMessage>,
@@ -484,6 +739,8 @@ class AiRepository(
         attachmentName: String? = null,
         attachedImage: Bitmap? = null,
         documentTextContext: String? = null,
+        memoryContext: String = "",
+        onToolCalls: (List<AiToolCall>) -> Unit = {},
         onChunk: (String) -> Unit
     ): Result<String> {
         val uid = try {
@@ -551,6 +808,10 @@ class AiRepository(
         val promptWithDoc = buildString {
             append(systemInstruction)
             append("\n\n")
+            if (memoryContext.isNotBlank()) {
+                append(memoryContext.take(2400))
+                append("\n\n")
+            }
             if (historyTurns.isNotEmpty()) {
                 append("Recent conversation context:\n")
                 historyTurns.takeLast(8).forEach { msg ->
@@ -563,6 +824,13 @@ class AiRepository(
             append(currentTurnText)
         }
 
+        val effectiveSystemInstruction = if (memoryContext.isNotBlank()) {
+            "$systemInstruction\n\n${memoryContext.take(2400)}"
+        } else {
+            systemInstruction
+        }
+
+        val detectedLocalTools = AiToolEngine.detectLocalToolCalls(cleanPrompt)
         val userApiKey = resolveUserApiKey()
         val relayUrl = resolveRelayUrl()
         val replyText = try {
@@ -576,21 +844,27 @@ class AiRepository(
                         handleFirestoreError(e, OperationType.CREATE, "users/$uid/ai_messages/$userMsgId")
                     }
                 }
-                val generated = if (userApiKey != null) {
+                val (generated, remoteToolCalls) = if (userApiKey != null) {
                     directGeminiClient.generate(
                         apiKey = userApiKey,
-                        systemInstruction = systemInstruction,
+                        systemInstruction = effectiveSystemInstruction,
                         history = historyTurns,
                         userPrompt = currentTurnText,
                         studyMode = studyMode,
                         attachedImage = attachedImage,
                         allowStreaming = true,
                         onChunk = { partial -> onChunk(partial.take(16000)) }
-                    ).trim().take(16000)
+                    ).trim().take(16000) to emptyList()
                 } else if (relayUrl != null) {
-                    val relayed = callRelayEndpoint(relayUrl, promptWithDoc, attachedImage).trim().take(16000)
+                    val outcome = callRelayEndpoint(
+                        relayUrl = relayUrl,
+                        prompt = promptWithDoc,
+                        attachedImage = attachedImage,
+                        enableTools = true
+                    )
+                    val relayed = outcome.text.trim().take(16000)
                     if (relayed.isNotEmpty()) onChunk(relayed)
-                    relayed
+                    relayed to outcome.toolCalls
                 } else {
                     val inputContent = content {
                         if (attachedImage != null) {
@@ -598,7 +872,7 @@ class AiRepository(
                         }
                         text(promptWithDoc)
                     }
-                    runWithFallback(preferFast = studyMode == AiStudyMode.FAST) { activeModel ->
+                    val text = runWithFallback(preferFast = studyMode == AiStudyMode.FAST) { activeModel ->
                         val accumulated = StringBuilder()
                         activeModel.generateContentStream(inputContent).collect { chunk ->
                             val piece = chunk.text.orEmpty()
@@ -609,6 +883,11 @@ class AiRepository(
                         }
                         accumulated.toString().trim().take(16000)
                     }
+                    text to emptyList()
+                }
+                val allTools = if (remoteToolCalls.isNotEmpty()) remoteToolCalls else detectedLocalTools
+                if (allTools.isNotEmpty()) {
+                    onToolCalls(allTools)
                 }
                 saveUserDeferred.await()
                 generated
@@ -833,7 +1112,7 @@ class AiRepository(
                     allowStreaming = false
                 )
             } else if (relayUrl != null) {
-                callRelayEndpoint(relayUrl, fullPrompt, attachedImage, audioBase64, audioMimeType)
+                callRelayEndpoint(relayUrl, fullPrompt, attachedImage, audioBase64, audioMimeType).text
             } else {
                 val response = runWithFallback(preferFast = true) { activeModel ->
                     if (attachedImage != null || !audioBase64.isNullOrBlank()) {

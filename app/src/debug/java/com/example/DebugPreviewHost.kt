@@ -59,12 +59,16 @@ import com.example.data.model.PublicUserProfile
 import com.example.data.model.SchoolAnnouncement
 import com.example.data.model.SeasonalEffectMode
 import com.example.data.model.UiState
+import com.example.data.model.AiMemoryItem
+import com.example.data.model.AiTaskItem
+import com.example.ui.screens.AiMemoryAndTasksScreen
 import com.example.ui.screens.ApkBuilderToolScreen
 import com.example.ui.screens.AppToolRoute
 import com.example.ui.screens.CalculatorToolScreen
 import com.example.ui.screens.ChatRoomScreen
 import com.example.ui.screens.ChatsListScreen
 import com.example.ui.screens.DocumentReaderToolScreen
+import com.example.ui.screens.ExcelToolScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.IndustrialCircuitSimulatorScreen
 import com.example.ui.screens.LtbAiScreen
@@ -757,6 +761,49 @@ fun DebugPreviewHost(
                             )
 
                             AppToolRoute.CIRCUIT_SIM.route -> IndustrialCircuitSimulatorScreen(
+                                onBack = { currentRoute = PreviewRoutes.HOME }
+                            )
+
+                            AppToolRoute.AI_HUB.route -> AiMemoryAndTasksScreen(
+                                memoriesState = UiState.Success(
+                                    listOf(
+                                        AiMemoryItem(
+                                            id = "pm1",
+                                            userId = PREVIEW_UID,
+                                            title = "Classe actuelle",
+                                            content = "Terminale F3 — Lycée Technique de Bangui",
+                                            category = "preference",
+                                            persistence = "persistent"
+                                        )
+                                    )
+                                ),
+                                tasksState = UiState.Success(
+                                    listOf(
+                                        AiTaskItem(
+                                            id = "pt1",
+                                            userId = PREVIEW_UID,
+                                            title = "Rapport TP Électrotechnique",
+                                            prompt = "Préparer un compte-rendu PDF sur le démarrage étoile-triangle",
+                                            taskType = "pdf",
+                                            status = "pending",
+                                            progress = 0
+                                        )
+                                    )
+                                ),
+                                onSaveMemory = { _, _, _, _ -> },
+                                onUpdateMemory = { _, _, _, _, _ -> },
+                                onDeleteMemory = {},
+                                onCreateTask = { _, _, _, _ -> },
+                                onRunTask = { _, _ -> },
+                                onPauseTask = {},
+                                onConfirmTask = {},
+                                onDeleteTask = {},
+                                onBack = { currentRoute = PreviewRoutes.HOME }
+                            )
+
+                            AppToolRoute.EXCEL_GEN.route -> ExcelToolScreen(
+                                aiState = AiStreamState.Idle,
+                                onGenerateWithAi = { _, _ -> },
                                 onBack = { currentRoute = PreviewRoutes.HOME }
                             )
                         }

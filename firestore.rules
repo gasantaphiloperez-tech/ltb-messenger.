@@ -52,6 +52,10 @@ service cloud.firestore {
              data.preferredLanguage in ['fr', 'sg', 'pt', 'en', 'es'] &&
              data.themeMode in ['system', 'light', 'dark'] &&
              data.notificationsEnabled is bool &&
+             (!('showOnlineStatus' in data) || data.showOnlineStatus is bool) &&
+             (!('showLastSeen' in data) || data.showLastSeen is bool) &&
+             (!('readReceiptsEnabled' in data) || data.readReceiptsEnabled is bool) &&
+             (!('lastSeenAt' in data) || isValidTimestamp(data.lastSeenAt)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -67,6 +71,9 @@ service cloud.firestore {
              (!('schoolName' in data) || (data.schoolName is string && data.schoolName.size() <= 100)) &&
              data.discoverable is bool &&
              data.online is bool &&
+             (!('showOnlineStatus' in data) || data.showOnlineStatus is bool) &&
+             (!('showLastSeen' in data) || data.showLastSeen is bool) &&
+             (!('lastSeenAt' in data) || isValidTimestamp(data.lastSeenAt)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -108,6 +115,12 @@ service cloud.firestore {
              (!('attachmentMime' in data) || (data.attachmentMime is string && data.attachmentMime.size() <= 120)) &&
              (!('attachmentData' in data) || (data.attachmentData is string && data.attachmentData.size() <= 700000)) &&
              (!('durationMs' in data) || (data.durationMs is int && data.durationMs >= 0 && data.durationMs <= 600000)) &&
+             (!('reactions' in data) || (data.reactions is map && data.reactions.size() <= 50)) &&
+             (!('replyToMessageId' in data) || (data.replyToMessageId is string && data.replyToMessageId.size() <= 128)) &&
+             (!('replyToSenderName' in data) || (data.replyToSenderName is string && data.replyToSenderName.size() <= 80)) &&
+             (!('replyToText' in data) || (data.replyToText is string && data.replyToText.size() <= 240)) &&
+             (!('forwarded' in data) || data.forwarded is bool) &&
+             (!('edited' in data) || data.edited is bool) &&
              data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 50 && data.memberUids[0] is string &&
              isValidStringList(data.deliveredTo, 50) &&
              isValidStringList(data.readBy, 50) &&
@@ -139,6 +152,31 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
+    function isValidAiMemoryItem(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+             data.content is string && data.content.size() >= 1 && data.content.size() <= 1000 &&
+             data.category in ['preference', 'fact', 'project', 'task'] &&
+             data.persistence in ['persistent', 'temporary'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAiTaskItem(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.prompt is string && data.prompt.size() >= 1 && data.prompt.size() <= 4000 &&
+             data.taskType in ['pdf', 'word', 'excel', 'research', 'analysis'] &&
+             data.status in ['pending', 'running', 'paused', 'completed', 'failed', 'needs_confirmation'] &&
+             data.progress is int && data.progress >= 0 && data.progress <= 100 &&
+             data.resultSummary is string && data.resultSummary.size() <= 4000 &&
+             (!('outputFileName' in data) || (data.outputFileName is string && data.outputFileName.size() <= 200)) &&
+             data.requiresConfirmation is bool &&
+             data.confirmed is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
     // --- COLLECTION RULES ---
 
     // 1. Private User Profile (PII isolated strictly to owner)
@@ -151,7 +189,7 @@ service cloud.firestore {
                        request.auth.uid == userId &&
                        incoming().userId == request.auth.uid &&
                        incoming().keys().hasAll(['userId', 'displayName', 'preferredLanguage', 'themeMode', 'notificationsEnabled', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'firstName', 'lastName', 'age', 'address', 'phone', 'className', 'studentId', 'schoolName', 'email', 'photoUrl', 'bio', 'preferredLanguage', 'themeMode', 'notificationsEnabled', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'firstName', 'lastName', 'age', 'address', 'phone', 'className', 'studentId', 'schoolName', 'email', 'photoUrl', 'bio', 'preferredLanguage', 'themeMode', 'notificationsEnabled', 'showOnlineStatus', 'showLastSeen', 'readReceiptsEnabled', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
                        isValidPrivateUserProfile(incoming());
 
       allow update: if isSignedIn() &&
@@ -160,7 +198,7 @@ service cloud.firestore {
                        isValidPrivateUserProfile(incoming()) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'firstName', 'lastName', 'age', 'address', 'phone', 'className', 'studentId', 'schoolName', 'email', 'photoUrl', 'bio', 'preferredLanguage', 'themeMode', 'notificationsEnabled', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'firstName', 'lastName', 'age', 'address', 'phone', 'className', 'studentId', 'schoolName', 'email', 'photoUrl', 'bio', 'preferredLanguage', 'themeMode', 'notificationsEnabled', 'showOnlineStatus', 'showLastSeen', 'readReceiptsEnabled', 'lastSeenAt', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
 
@@ -216,6 +254,58 @@ service cloud.firestore {
 
         allow delete: if isSignedIn() && isValidId(userId) && isValidId(messageId) && request.auth.uid == userId;
       }
+
+      // 7. LTB AI Memory Items (Owner-only controlled persistent & temporary memory)
+      match /ai_memories/{memoryId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(memoryId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(memoryId) &&
+                         request.auth.uid == userId &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'title', 'content', 'category', 'persistence', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'content', 'category', 'persistence', 'createdAt', 'updatedAt']) &&
+                         isValidAiMemoryItem(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(memoryId) &&
+                         request.auth.uid == userId &&
+                         isValidAiMemoryItem(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'category', 'persistence', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(memoryId) && request.auth.uid == userId;
+      }
+
+      // 8. LTB AI Task Queue (Owner-only background progress & confirmation gating)
+      match /ai_tasks/{taskId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(taskId) && request.auth.uid == userId;
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(taskId) &&
+                         request.auth.uid == userId &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'title', 'prompt', 'taskType', 'status', 'progress', 'resultSummary', 'requiresConfirmation', 'confirmed', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'prompt', 'taskType', 'status', 'progress', 'resultSummary', 'outputFileName', 'requiresConfirmation', 'confirmed', 'createdAt', 'updatedAt']) &&
+                         isValidAiTaskItem(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(taskId) &&
+                         request.auth.uid == userId &&
+                         isValidAiTaskItem(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'status', 'progress', 'resultSummary', 'outputFileName', 'confirmed', 'updatedAt']);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(taskId) && request.auth.uid == userId;
+      }
     }
 
     // 2. Public Directory Profiles (No PII; discoverable users only)
@@ -228,7 +318,7 @@ service cloud.firestore {
                        request.auth.uid == userId &&
                        incoming().userId == request.auth.uid &&
                        incoming().keys().hasAll(['userId', 'displayName', 'searchName', 'discoverable', 'online', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'displayName', 'searchName', 'photoUrl', 'bio', 'roleLabel', 'className', 'schoolName', 'discoverable', 'online', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'searchName', 'photoUrl', 'bio', 'roleLabel', 'className', 'schoolName', 'discoverable', 'online', 'showOnlineStatus', 'showLastSeen', 'lastSeenAt', 'createdAt', 'updatedAt']) &&
                        isValidPublicUserProfile(incoming());
 
       allow update: if isSignedIn() &&
@@ -237,7 +327,7 @@ service cloud.firestore {
                        isValidPublicUserProfile(incoming()) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'searchName', 'photoUrl', 'bio', 'roleLabel', 'className', 'schoolName', 'discoverable', 'online', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'searchName', 'photoUrl', 'bio', 'roleLabel', 'className', 'schoolName', 'discoverable', 'online', 'showOnlineStatus', 'showLastSeen', 'lastSeenAt', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
     }
@@ -288,7 +378,7 @@ service cloud.firestore {
                          incoming().senderId == request.auth.uid &&
                          request.auth.uid in incoming().memberUids &&
                          incoming().keys().hasAll(['chatId', 'senderId', 'senderName', 'text', 'messageType', 'memberUids', 'deliveredTo', 'readBy', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['chatId', 'senderId', 'senderName', 'text', 'messageType', 'attachmentName', 'attachmentMime', 'attachmentData', 'durationMs', 'memberUids', 'deliveredTo', 'readBy', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['chatId', 'senderId', 'senderName', 'text', 'messageType', 'attachmentName', 'attachmentMime', 'attachmentData', 'durationMs', 'reactions', 'replyToMessageId', 'replyToSenderName', 'replyToText', 'forwarded', 'edited', 'memberUids', 'deliveredTo', 'readBy', 'createdAt', 'updatedAt']) &&
                          exists(/databases/$(database)/documents/chats/$(chatId)) &&
                          request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.memberUids;
 
@@ -305,6 +395,17 @@ service cloud.firestore {
                          (
                            // Action: Delivery and read receipts
                            incoming().diff(existing()).affectedKeys().hasOnly(['deliveredTo', 'readBy', 'updatedAt']) ||
+                           // Action: Single-user emoji reaction (member may only touch their own UID entry)
+                           (incoming().diff(existing()).affectedKeys().hasOnly(['reactions', 'updatedAt']) &&
+                            'reactions' in incoming() &&
+                            ((!('reactions' in existing()) && incoming().reactions.keys().hasOnly([request.auth.uid])) ||
+                             ('reactions' in existing() && incoming().reactions.diff(existing().reactions).affectedKeys().hasOnly([request.auth.uid])))) ||
+                           // Action: Sender edits their own text message
+                           (existing().senderId == request.auth.uid &&
+                            (!('deletedForEveryone' in existing()) || existing().deletedForEveryone == false) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['text', 'edited', 'updatedAt']) &&
+                            incoming().edited == true &&
+                            incoming().text.size() >= 1) ||
                            // Action: Delete for me (member may only add their own UID; append-only)
                            (incoming().diff(existing()).affectedKeys().hasOnly(['deletedFor', 'updatedAt']) &&
                             'deletedFor' in incoming() &&
@@ -317,7 +418,7 @@ service cloud.firestore {
                                 : incoming().deletedFor.size() == existing().deletedFor.size() + 1)))) ||
                            // Action: Delete for everyone (sender only; clears text and removes attachments)
                            (existing().senderId == request.auth.uid &&
-                            incoming().diff(existing()).affectedKeys().hasOnly(['text', 'messageType', 'deletedForEveryone', 'attachmentName', 'attachmentMime', 'attachmentData', 'durationMs', 'updatedAt']) &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['text', 'messageType', 'deletedForEveryone', 'attachmentName', 'attachmentMime', 'attachmentData', 'durationMs', 'reactions', 'edited', 'updatedAt']) &&
                             'deletedForEveryone' in incoming() &&
                             incoming().deletedForEveryone == true &&
                             incoming().text == '' &&

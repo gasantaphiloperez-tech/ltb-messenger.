@@ -465,3 +465,137 @@ test("LTB Bangui announcements: signed-in read/publish, no verifiedOfficial spoo
   await assertSucceeds(aliceDb.collection("announcements").doc("ann_valid").delete());
 });
 
+test("Chat messages: reactions (own UID only), sender edit, and reply/forward", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 5000);
+  const now = new Date(Date.now() - 1000);
+
+  await assertSucceeds(
+    aliceDb.collection("chats").doc("chat_3").set({
+      title: "Terminale F3",
+      group: true,
+      createdBy: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+      lastMessageText: "Salut",
+      lastMessageSenderId: ALICE_UID,
+      lastMessageAt: created,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  const aliceMsg = aliceDb.collection("chats").doc("chat_3").collection("messages").doc("msg_r1");
+  const bobMsg = bobDb.collection("chats").doc("chat_3").collection("messages").doc("msg_r1");
+
+  await assertSucceeds(
+    aliceMsg.set({
+      chatId: "chat_3",
+      senderId: ALICE_UID,
+      senderName: "Alice",
+      text: "Original",
+      messageType: "text",
+      replyToMessageId: "msg_prev",
+      replyToSenderName: "Bob",
+      replyToText: "Question",
+      forwarded: true,
+      memberUids: [ALICE_UID, BOB_UID],
+      deliveredTo: [ALICE_UID],
+      readBy: [ALICE_UID],
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Bob cannot react under Alice's UID
+  await assertFails(bobMsg.update({ reactions: { [ALICE_UID]: "👍" }, updatedAt: now }));
+
+  // Bob CAN react under his own UID
+  await assertSucceeds(bobMsg.update({ reactions: { [BOB_UID]: "👍" }, updatedAt: now }));
+
+  // Alice CAN add her own reaction without touching Bob's
+  await assertSucceeds(aliceMsg.update({ reactions: { [BOB_UID]: "👍", [ALICE_UID]: "❤️" }, updatedAt: now }));
+
+  // Bob CANNOT edit Alice's message text
+  await assertFails(bobMsg.update({ text: "Piraté", edited: true, updatedAt: now }));
+
+  // Alice CAN edit her own message
+  await assertSucceeds(aliceMsg.update({ text: "Corrigé !", edited: true, updatedAt: now }));
+});
+
+test("LTB AI 3.0 memories and task queue: strict owner isolation and validation", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 5000);
+  const now = new Date(Date.now() - 1000);
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("ai_memories").doc("mem_1").set({
+      userId: ALICE_UID,
+      title: "Filière scolaire",
+      content: "Je suis en Terminale F3 électrotechnique.",
+      category: "fact",
+      persistence: "persistent",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Bob cannot read or write Alice's memories
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("ai_memories").doc("mem_1").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("ai_memories").get());
+
+  // Invalid category rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("ai_memories").doc("mem_bad").set({
+      userId: ALICE_UID,
+      title: "Bad",
+      content: "Invalid category",
+      category: "secret_admin",
+      persistence: "persistent",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Task queue create and progress update
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("ai_tasks").doc("task_1").set({
+      userId: ALICE_UID,
+      title: "Tableau Excel notes",
+      prompt: "Crée un tableau de moyennes trimestrielles.",
+      taskType: "excel",
+      status: "pending",
+      progress: 0,
+      resultSummary: "",
+      requiresConfirmation: false,
+      confirmed: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("ai_tasks").doc("task_1").update({
+      status: "completed",
+      progress: 100,
+      resultSummary: "Fichier Excel généré.",
+      outputFileName: "moyennes.xlsx",
+      updatedAt: now,
+    })
+  );
+
+  // Progress > 100 rejected
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("ai_tasks").doc("task_1").update({
+      progress: 150,
+      updatedAt: now,
+    })
+  );
+
+  // Bob denied access to Alice's tasks
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("ai_tasks").get());
+});
+
+

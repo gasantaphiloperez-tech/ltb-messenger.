@@ -61,6 +61,59 @@ const BASE_HEADERS = {
   "X-Content-Type-Options": "nosniff"
 };
 
+const LTB_AI_FORMATTING_SYSTEM_INSTRUCTION = [
+  "You are LTB AI inside LTB Messenger. Write naturally, warmly, and clearly like a great teacher or ChatGPT.",
+  "Use proper French accents (é, è, ê, à, ç, ô, ù, œ), short paragraphs, clear headings, and concise lists.",
+  "NEVER use LaTeX delimiters ($...$, $$...$$, \\(...\\), \\[...\\]) or LaTeX commands (\\frac, \\times, \\cdot, \\sqrt, \\Omega, etc.). Write formulas using direct Unicode symbols: ×, ÷, √, Ω, ², ³, ≤, ≥, ≠, ≈, →, Δ, π, α, β, θ, μ.",
+  "NEVER use $ or € as decoration, bullets, or separators. Only use $ or € when genuinely referring to money or prices.",
+  "NEVER output internal tags, HTML tags (<br>, <b>), raw JSON, variable names, or code snippets in ordinary answers (only show code blocks when the user asks about programming, or ```diagram JSON when a diagram is requested).",
+  "Use a few simple, appropriate emojis occasionally when they improve clarity."
+].join(" ");
+
+const UTF8_DECODER = new TextDecoder("utf-8", { fatal: false });
+
+const LTB_AI_TOOL_DECLARATIONS = [
+  {
+    name: "save_memory",
+    description: "Save an authorized preference, fact, project detail, or reminder into the user's persistent LTB AI memory.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        title: { type: "STRING", description: "Short title (max 80 chars)" },
+        content: { type: "STRING", description: "Exact information to remember" },
+        category: { type: "STRING", enum: ["preference", "fact", "project", "task"] },
+        persistence: { type: "STRING", enum: ["persistent", "temporary"] }
+      },
+      required: ["title", "content", "category"]
+    }
+  },
+  {
+    name: "queue_task",
+    description: "Queue a background LTB AI task to prepare a PDF, Word document, Excel sheet, research summary, or structured analysis.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        title: { type: "STRING", description: "Task title" },
+        prompt: { type: "STRING", description: "Detailed instructions for generating the deliverable" },
+        taskType: { type: "STRING", enum: ["pdf", "word", "excel", "research", "analysis"] },
+        requiresConfirmation: { type: "BOOLEAN" }
+      },
+      required: ["title", "prompt", "taskType"]
+    }
+  },
+  {
+    name: "calculate_math",
+    description: "Request exact local math expression evaluation when precision matters.",
+    parameters: {
+      type: "OBJECT",
+      properties: {
+        expression: { type: "STRING", description: "Mathematical expression" }
+      },
+      required: ["expression"]
+    }
+  }
+];
+
 let cachedJwks = null;
 let cachedJwksExpiresAt = 0;
 let cachedRoute = null;
@@ -209,12 +262,17 @@ export default {
     if (prompt) {
       parts.push({ text: prompt });
     }
+    const enableTools = body.enableTools === true;
     const generatePayload = {
+      systemInstruction: {
+        parts: [{ text: LTB_AI_FORMATTING_SYSTEM_INSTRUCTION }]
+      },
       contents: [{ role: "user", parts }],
       generationConfig: {
         temperature: 0.7,
         maxOutputTokens: 2048
-      }
+      },
+      ...(enableTools ? { tools: [{ functionDeclarations: LTB_AI_TOOL_DECLARATIONS }] } : {})
     };
 
     // 5. Execute attempts with per-host key rejection short-circuit and warm route caching
@@ -225,6 +283,7 @@ export default {
     let genLangKeyRejected = false;
 
     for (const attempt of attempts) {
+      if (enableTools && attempt.kind === "interactions") continue;
       const isVertex = attempt.kind === "vertex";
       if (isVertex && vertexKeyRejected) continue;
       if (!isVertex && genLangKeyRejected) continue;
@@ -244,7 +303,10 @@ export default {
       if (outcome.ok) {
         cachedRoute = { kind: attempt.kind, model: attempt.model };
         cachedRouteKey = geminiKey;
-        return jsonResponse({ text: outcome.text, model: attempt.model }, 200);
+        return jsonResponse(
+          { text: outcome.text, toolCalls: outcome.toolCalls || [], model: attempt.model },
+          200
+        );
       }
 
       if (
@@ -359,14 +421,17 @@ async function executeAttempt({ attempt, geminiKey, interactionsInput, generateP
     };
   }
 
-  const data = await upstream.json().catch(() => ({}));
+  const data = await readUtf8Json(upstream);
   if (upstream.ok) {
-    const text =
+    const rawText =
       attempt.kind === "interactions"
         ? extractInteractionsText(data)
         : extractGenerateContentText(data);
-    if (text) {
-      return { ok: true, text };
+    const text = normalizeAssistantOutput(rawText);
+    const toolCalls =
+      attempt.kind === "interactions" ? [] : extractGenerateContentToolCalls(data);
+    if (text || toolCalls.length > 0) {
+      return { ok: true, text, toolCalls };
     }
     return {
       ok: false,
@@ -477,7 +542,7 @@ async function handleImageGeneration({ geminiKey, prompt, imageBase64, imageMime
         continue;
       }
 
-      const data = await upstream.json().catch(() => ({}));
+      const data = await readUtf8Json(upstream);
       if (upstream.ok) {
         const extracted = extractGenerateContentImage(data);
         if (extracted && extracted.imageBase64) {
@@ -485,7 +550,7 @@ async function handleImageGeneration({ geminiKey, prompt, imageBase64, imageMime
             {
               imageBase64: extracted.imageBase64,
               imageMimeType: extracted.imageMimeType,
-              text: extracted.text,
+              text: normalizeAssistantOutput(extracted.text),
               model
             },
             200
@@ -550,6 +615,22 @@ function extractGenerateContentText(data) {
     .trim();
 }
 
+function extractGenerateContentToolCalls(data) {
+  const parts = data?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return [];
+  const calls = [];
+  for (const part of parts) {
+    const fc = part?.functionCall || part?.function_call;
+    if (fc && typeof fc.name === "string" && fc.name.trim()) {
+      calls.push({
+        name: fc.name.trim(),
+        args: fc.args && typeof fc.args === "object" && !Array.isArray(fc.args) ? fc.args : {}
+      });
+    }
+  }
+  return calls;
+}
+
 function extractInteractionsText(data) {
   if (typeof data?.output_text === "string" && data.output_text.trim()) {
     return data.output_text.trim();
@@ -600,6 +681,37 @@ function extractInteractionsText(data) {
     if (out) return out;
   }
   return "";
+}
+
+async function readUtf8Json(response) {
+  try {
+    const bytes = await response.arrayBuffer();
+    const text = UTF8_DECODER.decode(bytes);
+    return text ? JSON.parse(text) : {};
+  } catch {
+    return {};
+  }
+}
+
+function normalizeAssistantOutput(raw) {
+  if (typeof raw !== "string" || !raw) return "";
+  let text = raw
+    .replace(/\r\n?/g, "\n")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uFEFF\u200B\u200C\u200D\u2060\uFFFD]/g, "")
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+    .replace(/<\/?think>/gi, "");
+
+  // Normalize only outside fenced code/diagram blocks
+  const segments = text.split(/(```[\s\S]*?```)/g);
+  for (let i = 0; i < segments.length; i++) {
+    if (segments[i].startsWith("```")) continue;
+    segments[i] = segments[i]
+      .replace(/<!--[\s\S]*?-->/g, "")
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/^\s*(?:[\$€=~]{3,})\s*$/gm, "---")
+      .replace(/(?<![\dA-Za-z])(?:\${2,}|€{2,})(?![\dA-Za-z])/g, "");
+  }
+  return segments.join("").normalize("NFC").trim();
 }
 
 function jsonResponse(obj, status) {

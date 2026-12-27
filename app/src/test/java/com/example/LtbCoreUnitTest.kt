@@ -23,7 +23,9 @@ import com.example.data.repository.AiRepository
 import com.example.data.repository.CachedDirectRoute
 import com.example.data.repository.ChatTurn
 import com.example.data.repository.DirectEndpoint
+import com.example.data.model.AiMemoryItem
 import com.example.data.repository.DirectGeminiClient
+import com.example.tools.AiToolEngine
 import com.example.tools.EnvironmentMediaHelper
 import com.example.tools.IndustrialCircuitEngine
 import com.example.tools.IndustrialCircuitState
@@ -34,6 +36,7 @@ import com.example.tools.SmartCalculatorEngine
 import com.example.tools.extractNextSpeakableSentence
 import com.example.tools.stripMarkdownForSpeech
 import com.example.ui.components.AiMessageBlock
+import com.example.ui.components.AiTextNormalizer
 import com.example.ui.components.cleanMarkdownForCopy
 import com.example.ui.components.parseAiDiagramJson
 import com.example.ui.components.parseAiMessageBlocks
@@ -564,5 +567,137 @@ class LtbCoreUnitTest {
             currentUserId = me
         )
         assertEquals(listOf("a4"), check.announcementsToNotify.map { it.id })
+    }
+
+    @Test
+    fun aiToolEngine_buildsMemoryContextParsesTablesAndDetectsTools() {
+        val memories = listOf(
+            AiMemoryItem(
+                id = "m_temp",
+                title = "Note temporaire",
+                content = "Rappel TP vendredi",
+                category = "task",
+                persistence = "temporary"
+            ),
+            AiMemoryItem(
+                id = "m_perm",
+                title = "Classe",
+                content = "Terminale F3 LTB Bangui",
+                category = "preference",
+                persistence = "persistent"
+            )
+        )
+        val promptCtx = AiToolEngine.buildMemoryContextPrompt(memories)
+        assertTrue(promptCtx.contains("Terminale F3"))
+        assertTrue(promptCtx.indexOf("Classe") < promptCtx.indexOf("Note temporaire"))
+
+        val mdRows = AiToolEngine.parseTableRows(
+            """
+            | Matière | Note |
+            | --- | --- |
+            | Maths | 16 |
+            | Physique | 14 |
+            """.trimIndent()
+        )
+        assertEquals(3, mdRows.size)
+        assertEquals(listOf("Matière", "Note"), mdRows[0])
+        assertEquals(listOf("Maths", "16"), mdRows[1])
+
+        val csvRows = AiToolEngine.parseTableRows("Nom;Age\nSonia;17\nAlice;18")
+        assertEquals(3, csvRows.size)
+        assertEquals(listOf("Sonia", "17"), csvRows[1])
+
+        val memCalls = AiToolEngine.detectLocalToolCalls("Retiens que je suis en Terminale F3 au LTB.")
+        assertEquals(1, memCalls.size)
+        assertEquals("save_memory", memCalls.first().name)
+        assertTrue(memCalls.first().args["content"].orEmpty().contains("Terminale F3"))
+
+        val excelCalls = AiToolEngine.detectLocalToolCalls("Crée un fichier Excel de mon budget mensuel")
+        assertEquals(1, excelCalls.size)
+        assertEquals("queue_task", excelCalls.first().name)
+        assertEquals("excel", excelCalls.first().args["taskType"])
+
+        val pdfCalls = AiToolEngine.detectLocalToolCalls("Prépare un rapport PDF sur le démarrage étoile-triangle")
+        assertEquals("pdf", pdfCalls.firstOrNull()?.args?.get("taskType"))
+
+        assertEquals(0, AiToolEngine.validateTaskProgress(-10))
+        assertEquals(100, AiToolEngine.validateTaskProgress(150))
+    }
+
+    @Test
+    fun aiTextNormalizer_cleansLatexAndTagsWhilePreservingCurrenciesAccentsAndCode() {
+        // Real currencies preserved (French & US styles)
+        val currencies = AiTextNormalizer.normalizeProse(
+            "Le livre coûte 15 €, un téléphone à 120 $, entre \$10 et \$20, et prix : 25,50 €."
+        )
+        assertTrue(currencies.contains("15 €"))
+        assertTrue(currencies.contains("120 $"))
+        assertTrue(currencies.contains("\$10"))
+        assertTrue(currencies.contains("\$20"))
+        assertTrue(currencies.contains("25,50 €"))
+
+        // Inline LaTeX formulas converted to clean Unicode without stray $ or \
+        val inlineMath = AiTextNormalizer.normalizeProse(
+            "On utilise \$\\frac{U}{R}\$, \$\\sqrt{x}\$, \$100\\ \\Omega\$ et \\(x^2 + 1 = 0\\)."
+        )
+        assertFalse(inlineMath.contains("$"))
+        assertFalse(inlineMath.contains("\\"))
+        assertTrue(inlineMath.contains("Ω"))
+        assertTrue(inlineMath.contains("√"))
+        assertTrue(inlineMath.contains("²"))
+
+        // Display formula parsed into FormulaBlock
+        val withFormula = "Voici la loi d'Ohm :\n\$\$U = R \\times I\$\$\nElle est essentielle en électricité ⚡."
+        val formulaBlocks = parseAiMessageBlocks(withFormula, isStreaming = false)
+        assertTrue(formulaBlocks.any { it is AiMessageBlock.FormulaBlock && it.formula.contains("×") && !it.formula.contains("$") && !it.formula.contains("\\") })
+        assertTrue(formulaBlocks.any { it is AiMessageBlock.Paragraph && it.text.contains("électricité ⚡") })
+
+        // Decorative runs, <think>, HTML tags & entities cleaned
+        val raw = "<think>raisonnement interne secret</think>\n<b>Bonjour</b>&nbsp;!<br>Ceci est ***important***.\n\$\$\$\n€€€"
+        val prepared = AiTextNormalizer.prepareRawMessage(raw, isStreaming = false)
+        val cleanedBlocks = parseAiMessageBlocks(prepared, isStreaming = false)
+        val copy = cleanMarkdownForCopy(raw)
+        assertFalse(copy.contains("secret"))
+        assertFalse(copy.contains("<think>"))
+        assertFalse(copy.contains("<b>"))
+        assertFalse(copy.contains("<br>"))
+        assertFalse(copy.contains("$$$"))
+        assertFalse(copy.contains("€€€"))
+        assertFalse(copy.contains("***"))
+        assertTrue(copy.contains("Bonjour"))
+        assertTrue(copy.contains("important"))
+        assertTrue(cleanedBlocks.any { it is AiMessageBlock.Divider })
+
+        // Unclosed <think> stripped during streaming
+        val streaming = AiTextNormalizer.prepareRawMessage("Début\n<think>réflexion en cours", isStreaming = true)
+        assertFalse(streaming.contains("réflexion"))
+
+        // NFD French accents normalized to NFC & emojis preserved
+        val nfd = "e\u0301lectricite\u0301, franc\u0327ais, lec\u0327on, œuf, café 😊"
+        val nfc = AiTextNormalizer.prepareRawMessage(nfd, isStreaming = false)
+        assertTrue(nfc.contains("électricité"))
+        assertTrue(nfc.contains("français"))
+        assertTrue(nfc.contains("leçon"))
+        assertTrue(nfc.contains("œuf"))
+        assertTrue(nfc.contains("café 😊"))
+
+        // Code blocks preserve literal $total and HTML tags untouched
+        val withCode = """
+            Exemple :
+            ```php
+            ${'$'}total = 10 + 5;
+            echo "<b>${'$'}total</b>";
+            ```
+        """.trimIndent()
+        val codeBlocks = parseAiMessageBlocks(withCode, isStreaming = false)
+        val codeBlock = codeBlocks.filterIsInstance<AiMessageBlock.CodeBlock>().first()
+        assertTrue(codeBlock.code.contains("\$total = 10 + 5;"))
+        assertTrue(codeBlock.code.contains("<b>\$total</b>"))
+
+        // Speech output also unwraps LaTeX cleanly
+        val spoken = stripMarkdownForSpeech("La formule est \$U = R \\times I\$ et le coût est 25 €.")
+        assertFalse(spoken.contains("$"))
+        assertFalse(spoken.contains("\\"))
+        assertTrue(spoken.contains("25 €"))
     }
 }

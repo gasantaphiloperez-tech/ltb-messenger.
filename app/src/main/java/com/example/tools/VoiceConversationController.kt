@@ -13,6 +13,7 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.example.core.AppLanguage
+import com.example.ui.components.AiTextNormalizer
 import java.util.Locale
 import java.util.UUID
 
@@ -33,9 +34,10 @@ private val MULTI_PUNCT_SPACE_REGEX = Regex("\\s+([.,!?;:])")
  */
 fun stripMarkdownForSpeech(text: String): String {
     if (text.isBlank()) return ""
-    var cleaned = text
-        .replace(HR_MD_REGEX, " ")
+    var cleaned = AiTextNormalizer.prepareRawMessage(text, isStreaming = false)
         .replace(CODE_FENCE_REGEX, " ")
+        .let { AiTextNormalizer.normalizeProse(it) }
+        .replace(HR_MD_REGEX, " ")
         .replace("`", "")
         .replace(IMAGE_MD_REGEX, "$1")
         .replace(LINK_MD_REGEX, "$1")

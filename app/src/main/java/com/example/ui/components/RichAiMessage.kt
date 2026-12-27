@@ -54,6 +54,7 @@ sealed interface AiMessageBlock {
     data class BulletItem(val text: String, val indentLevel: Int = 0) : AiMessageBlock
     data class NumberedItem(val number: String, val text: String) : AiMessageBlock
     data class Quote(val text: String) : AiMessageBlock
+    data class FormulaBlock(val formula: String) : AiMessageBlock
     data class CodeBlock(val language: String, val code: String, val isStreaming: Boolean = false) : AiMessageBlock
     data class DiagramBlock(val spec: AiDiagramSpec) : AiMessageBlock
     data object DiagramLoading : AiMessageBlock
@@ -64,25 +65,36 @@ sealed interface AiMessageBlock {
 private val HEADING_REGEX = Regex("^(#{1,6})\\s+(.+)$")
 private val BULLET_REGEX = Regex("^(\\s*)[-*•+]\\s+(.+)$")
 private val NUMBERED_REGEX = Regex("^\\s*(\\d+)[.)]\\s+(.+)$")
-private val DIVIDER_REGEX = Regex("^\\s*(?:---+|\u2014+|\\*\\*\\*+|___+)\\s*$")
+private val DIVIDER_REGEX = Regex("^\\s*(?:---+|\u2014+|\\*\\*\\*+|___+|===+|~~~+|[$]{3,}|€{3,})\\s*$")
 private val TABLE_SEP_REGEX = Regex("^\\s*\\|?(?:\\s*:?-{2,}:?\\s*\\|)+\\s*:?-{2,}:?\\s*\\|?\\s*$")
 
 private val INLINE_TOKEN_REGEX = Regex(
-    """(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(\[[^\]\n]+\]\(https?://[^\s)]+\))|((?<!\*)\*(?!\s)[^*\n]+?(?<!\s)\*(?!\*))|((?<![A-Za-z0-9_])_[^_\n]+_(?![A-Za-z0-9_]))"""
+    """(`[^`\n]+`)|(\*\*\*[^*\n]+?\*\*\*)|(~~[^~\n]+?~~)|(\*\*[^*\n]+?\*\*)|(__[^_\n]+__)|(\[[^\]\n]+\]\(https?://[^\s)]+\))|((?<!\*)\*(?!\s)[^*\n]+?(?<!\s)\*(?!\*))|((?<![A-Za-z0-9_])_[^_\n]+_(?![A-Za-z0-9_]))"""
 )
 
 fun parseAiMessageBlocks(raw: String, isStreaming: Boolean = false): List<AiMessageBlock> {
     if (raw.isBlank()) return emptyList()
-    val lines = raw.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    val prepared = AiTextNormalizer.prepareRawMessage(raw, isStreaming)
+    val lines = prepared.split("\n")
     val blocks = mutableListOf<AiMessageBlock>()
     val paragraphLines = mutableListOf<String>()
     var i = 0
 
     fun flushParagraph() {
         if (paragraphLines.isNotEmpty()) {
-            val joined = paragraphLines.joinToString("\n").trim()
-            if (joined.isNotEmpty()) {
-                blocks.add(AiMessageBlock.Paragraph(joined))
+            val rawJoined = paragraphLines.joinToString("\n").trim()
+            val cleaned = AiTextNormalizer.normalizeProse(rawJoined).trim()
+            if (cleaned.isNotEmpty()) {
+                cleaned.split(Regex("\\n{2,}")).forEach { part ->
+                    val piece = part.trim()
+                    if (piece.isNotEmpty()) {
+                        if (DIVIDER_REGEX.matches(piece)) {
+                            blocks.add(AiMessageBlock.Divider)
+                        } else {
+                            blocks.add(AiMessageBlock.Paragraph(piece))
+                        }
+                    }
+                }
             }
             paragraphLines.clear()
         }
@@ -128,6 +140,53 @@ fun parseAiMessageBlocks(raw: String, isStreaming: Boolean = false): List<AiMess
             continue
         }
 
+        // 1b. Standalone display math formula block ($$...$$ or \[...\])
+        if ((trimmed.startsWith("$$") && (trimmed.length == 2 || !trimmed.endsWith("$$") || trimmed.count { it == '$' } >= 4)) ||
+            trimmed.startsWith("\\[")
+        ) {
+            val isBracket = trimmed.startsWith("\\[")
+            val closeToken = if (isBracket) "\\]" else "$$"
+            val singleLineMatch = (isBracket && trimmed.endsWith("\\]") && trimmed.length > 4) ||
+                (!isBracket && trimmed.length > 4 && trimmed.endsWith("$$"))
+            if (singleLineMatch) {
+                flushParagraph()
+                val inner = trimmed
+                    .removePrefix(if (isBracket) "\\[" else "$$")
+                    .removeSuffix(closeToken)
+                    .trim()
+                val rendered = AiTextNormalizer.convertLatexToUnicode(inner)
+                if (rendered.isNotBlank()) {
+                    blocks.add(AiMessageBlock.FormulaBlock(rendered))
+                }
+                i++
+                continue
+            } else if (trimmed == closeToken || trimmed == "\\[") {
+                flushParagraph()
+                val mathBuf = StringBuilder()
+                i++
+                while (i < lines.size) {
+                    val cur = lines[i].trim()
+                    if (cur.endsWith(closeToken)) {
+                        val beforeClose = cur.removeSuffix(closeToken).trim()
+                        if (beforeClose.isNotEmpty()) {
+                            if (mathBuf.isNotEmpty()) mathBuf.append('\n')
+                            mathBuf.append(beforeClose)
+                        }
+                        i++
+                        break
+                    }
+                    if (mathBuf.isNotEmpty()) mathBuf.append('\n')
+                    mathBuf.append(cur)
+                    i++
+                }
+                val rendered = AiTextNormalizer.convertLatexToUnicode(mathBuf.toString())
+                if (rendered.isNotBlank()) {
+                    blocks.add(AiMessageBlock.FormulaBlock(rendered))
+                }
+                continue
+            }
+        }
+
         // 2. Blank line
         if (trimmed.isEmpty()) {
             flushParagraph()
@@ -146,11 +205,11 @@ fun parseAiMessageBlocks(raw: String, isStreaming: Boolean = false): List<AiMess
         // 4. Markdown table
         if (line.contains("|") && i + 1 < lines.size && TABLE_SEP_REGEX.matches(lines[i + 1])) {
             flushParagraph()
-            val headers = splitTableRow(line)
+            val headers = splitTableRow(line).map { AiTextNormalizer.normalizeProse(it) }
             i += 2
             val rows = mutableListOf<List<String>>()
             while (i < lines.size && lines[i].contains("|") && lines[i].trim().isNotEmpty()) {
-                rows.add(splitTableRow(lines[i]))
+                rows.add(splitTableRow(lines[i]).map { AiTextNormalizer.normalizeProse(it) })
                 i++
             }
             if (headers.isNotEmpty()) {
@@ -164,7 +223,7 @@ fun parseAiMessageBlocks(raw: String, isStreaming: Boolean = false): List<AiMess
         if (headingMatch != null) {
             flushParagraph()
             val level = headingMatch.groupValues[1].length
-            val text = headingMatch.groupValues[2].trim().trimEnd('#').trim()
+            val text = AiTextNormalizer.normalizeProse(headingMatch.groupValues[2].trim().trimEnd('#').trim())
             if (text.isNotEmpty()) {
                 blocks.add(AiMessageBlock.Heading(level, text))
             }
@@ -180,7 +239,7 @@ fun parseAiMessageBlocks(raw: String, isStreaming: Boolean = false): List<AiMess
                 quoteLines.add(lines[i].trim().removePrefix(">").trim())
                 i++
             }
-            val quoteText = quoteLines.joinToString("\n").trim()
+            val quoteText = AiTextNormalizer.normalizeProse(quoteLines.joinToString("\n").trim())
             if (quoteText.isNotEmpty()) {
                 blocks.add(AiMessageBlock.Quote(quoteText))
             }
@@ -193,7 +252,10 @@ fun parseAiMessageBlocks(raw: String, isStreaming: Boolean = false): List<AiMess
             flushParagraph()
             val spaces = bulletMatch.groupValues[1].length
             val indent = (spaces / 2).coerceIn(0, 2)
-            blocks.add(AiMessageBlock.BulletItem(bulletMatch.groupValues[2].trim(), indent))
+            val cleaned = AiTextNormalizer.normalizeProse(bulletMatch.groupValues[2].trim())
+            if (cleaned.isNotEmpty()) {
+                blocks.add(AiMessageBlock.BulletItem(cleaned, indent))
+            }
             i++
             continue
         }
@@ -202,7 +264,10 @@ fun parseAiMessageBlocks(raw: String, isStreaming: Boolean = false): List<AiMess
         val numMatch = NUMBERED_REGEX.matchEntire(line)
         if (numMatch != null) {
             flushParagraph()
-            blocks.add(AiMessageBlock.NumberedItem(numMatch.groupValues[1], numMatch.groupValues[2].trim()))
+            val cleaned = AiTextNormalizer.normalizeProse(numMatch.groupValues[2].trim())
+            if (cleaned.isNotEmpty()) {
+                blocks.add(AiMessageBlock.NumberedItem(numMatch.groupValues[1], cleaned))
+            }
             i++
             continue
         }
@@ -236,6 +301,7 @@ fun cleanMarkdownForCopy(raw: String): String {
                 is AiMessageBlock.BulletItem -> append("  ".repeat(block.indentLevel)).append("• ").append(stripInlineMarkers(block.text))
                 is AiMessageBlock.NumberedItem -> append(block.number).append(". ").append(stripInlineMarkers(block.text))
                 is AiMessageBlock.Quote -> append("“").append(stripInlineMarkers(block.text)).append("”")
+                is AiMessageBlock.FormulaBlock -> append(block.formula)
                 is AiMessageBlock.CodeBlock -> append(block.code)
                 is AiMessageBlock.DiagramBlock -> {
                     if (block.spec.title.isNotBlank()) append(block.spec.title).append("\n")
@@ -260,10 +326,13 @@ fun cleanMarkdownForCopy(raw: String): String {
 }
 
 private fun stripInlineMarkers(text: String): String {
-    return INLINE_TOKEN_REGEX.replace(text) { m ->
+    val normalized = AiTextNormalizer.normalizeProse(text)
+    return INLINE_TOKEN_REGEX.replace(normalized) { m ->
         val token = m.value
         when {
             token.startsWith("`") && token.endsWith("`") -> token.substring(1, token.length - 1)
+            token.startsWith("***") && token.endsWith("***") && token.length >= 6 -> token.substring(3, token.length - 3)
+            token.startsWith("~~") && token.endsWith("~~") && token.length >= 4 -> token.substring(2, token.length - 2)
             token.startsWith("**") && token.endsWith("**") -> token.substring(2, token.length - 2)
             token.startsWith("__") && token.endsWith("__") -> token.substring(2, token.length - 2)
             token.startsWith("[") -> token.substringAfter("[").substringBefore("]")
@@ -272,8 +341,11 @@ private fun stripInlineMarkers(text: String): String {
             else -> token
         }
     }
+        .replace("***", "")
         .replace("**", "")
         .replace("__", "")
+        .replace("~~", "")
+        .replace("`", "")
         .replace(Regex("(?<!\\s)\\*+|\\*+(?!\\s)"), "")
         .replace(Regex("^#+\\s*"), "")
 }
@@ -284,59 +356,82 @@ fun formatInlineMarkdown(
     codeBgColor: Color,
     codeFgColor: Color
 ): AnnotatedString {
+    val safeText = AiTextNormalizer.normalizeProse(text)
     return buildAnnotatedString {
-        var cursor = 0
-        for (match in INLINE_TOKEN_REGEX.findAll(text)) {
-            if (match.range.first > cursor) {
-                append(sanitizeStrayMarkers(text.substring(cursor, match.range.first)))
-            }
-            val token = match.value
-            when {
-                token.startsWith("`") && token.endsWith("`") && token.length >= 2 -> {
-                    pushStyle(
-                        SpanStyle(
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 13.sp,
-                            background = codeBgColor,
-                            color = codeFgColor
-                        )
+        appendInlineMarkdown(safeText, primaryColor, codeBgColor, codeFgColor)
+    }
+}
+
+private fun AnnotatedString.Builder.appendInlineMarkdown(
+    text: String,
+    primaryColor: Color,
+    codeBgColor: Color,
+    codeFgColor: Color
+) {
+    var cursor = 0
+    for (match in INLINE_TOKEN_REGEX.findAll(text)) {
+        if (match.range.first > cursor) {
+            append(sanitizeStrayMarkers(text.substring(cursor, match.range.first)))
+        }
+        val token = match.value
+        when {
+            token.startsWith("`") && token.endsWith("`") && token.length >= 2 -> {
+                pushStyle(
+                    SpanStyle(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 13.sp,
+                        background = codeBgColor,
+                        color = codeFgColor
                     )
-                    append(" ${token.substring(1, token.length - 1)} ")
-                    pop()
-                }
-                (token.startsWith("**") && token.endsWith("**") && token.length >= 4) ||
-                    (token.startsWith("__") && token.endsWith("__") && token.length >= 4) -> {
-                    pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
-                    append(token.substring(2, token.length - 2))
-                    pop()
-                }
-                token.startsWith("[") && token.contains("](") && token.endsWith(")") -> {
-                    val label = token.substringAfter("[").substringBefore("](")
-                    pushStyle(SpanStyle(color = primaryColor, textDecoration = TextDecoration.Underline))
-                    append(label)
-                    pop()
-                }
-                (token.startsWith("*") && token.endsWith("*") && token.length >= 2) ||
-                    (token.startsWith("_") && token.endsWith("_") && token.length >= 2) -> {
-                    pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
-                    append(token.substring(1, token.length - 1))
-                    pop()
-                }
-                else -> append(token)
+                )
+                append(" ${token.substring(1, token.length - 1)} ")
+                pop()
             }
-            cursor = match.range.last + 1
+            token.startsWith("***") && token.endsWith("***") && token.length >= 6 -> {
+                pushStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic))
+                appendInlineMarkdown(token.substring(3, token.length - 3), primaryColor, codeBgColor, codeFgColor)
+                pop()
+            }
+            token.startsWith("~~") && token.endsWith("~~") && token.length >= 4 -> {
+                pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
+                appendInlineMarkdown(token.substring(2, token.length - 2), primaryColor, codeBgColor, codeFgColor)
+                pop()
+            }
+            (token.startsWith("**") && token.endsWith("**") && token.length >= 4) ||
+                (token.startsWith("__") && token.endsWith("__") && token.length >= 4) -> {
+                pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
+                appendInlineMarkdown(token.substring(2, token.length - 2), primaryColor, codeBgColor, codeFgColor)
+                pop()
+            }
+            token.startsWith("[") && token.contains("](") && token.endsWith(")") -> {
+                val label = token.substringAfter("[").substringBefore("](")
+                pushStyle(SpanStyle(color = primaryColor, textDecoration = TextDecoration.Underline))
+                append(sanitizeStrayMarkers(label))
+                pop()
+            }
+            (token.startsWith("*") && token.endsWith("*") && token.length >= 2) ||
+                (token.startsWith("_") && token.endsWith("_") && token.length >= 2) -> {
+                pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
+                appendInlineMarkdown(token.substring(1, token.length - 1), primaryColor, codeBgColor, codeFgColor)
+                pop()
+            }
+            else -> append(sanitizeStrayMarkers(token))
         }
-        if (cursor < text.length) {
-            append(sanitizeStrayMarkers(text.substring(cursor)))
-        }
+        cursor = match.range.last + 1
+    }
+    if (cursor < text.length) {
+        append(sanitizeStrayMarkers(text.substring(cursor)))
     }
 }
 
 private fun sanitizeStrayMarkers(segment: String): String {
-    // Clean unmatched streaming bold/italic markers while preserving multiplication like "m * a"
+    // Clean unmatched streaming bold/italic/tilde/backtick markers while preserving math like "m * a"
     return segment
+        .replace("***", "")
         .replace("**", "")
         .replace("__", "")
+        .replace("~~", "")
+        .replace("`", "")
         .replace(Regex("(?<!\\s)\\*(?!\\s)"), "")
 }
 
@@ -379,7 +474,7 @@ fun RichAiMessageContent(
                         text = formatInlineMarkdown(block.text, primaryColor, codeBg, codeFg),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface,
-                        lineHeight = 21.sp
+                        lineHeight = 22.sp
                     )
                 }
 
@@ -402,7 +497,7 @@ fun RichAiMessageContent(
                             text = formatInlineMarkdown(block.text, primaryColor, codeBg, codeFg),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface,
-                            lineHeight = 20.sp,
+                            lineHeight = 21.sp,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -425,7 +520,7 @@ fun RichAiMessageContent(
                             text = formatInlineMarkdown(block.text, primaryColor, codeBg, codeFg),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface,
-                            lineHeight = 20.sp,
+                            lineHeight = 21.sp,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -594,6 +689,33 @@ fun RichAiMessageContent(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+
+                is AiMessageBlock.FormulaBlock -> {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = primaryColor.copy(alpha = 0.08f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, primaryColor.copy(alpha = 0.22f), RoundedCornerShape(12.dp))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = block.formula,
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.2.sp
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
                         }
                     }
                 }

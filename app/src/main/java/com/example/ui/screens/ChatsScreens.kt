@@ -46,6 +46,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Forward
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
@@ -53,6 +55,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
@@ -620,7 +623,19 @@ fun ChatRoomScreen(
     onMarkRead: (String, List<ChatMessage>) -> Unit,
     onDeleteMessageForMe: (chatId: String, messageId: String) -> Unit,
     onDeleteMessageForEveryone: (chatId: String, messageId: String, isLatest: Boolean, deletedPreview: String) -> Unit,
-    seasonalEffectMode: SeasonalEffectMode = SeasonalEffectMode.AUTO
+    seasonalEffectMode: SeasonalEffectMode = SeasonalEffectMode.AUTO,
+    availableChats: List<ChatConversation> = emptyList(),
+    peerSubtitle: String? = null,
+    onReactMessage: ((chatId: String, messageId: String, currentReactions: Map<String, String>, emoji: String) -> Unit)? = null,
+    onEditMessage: ((chatId: String, messageId: String, newText: String, isLatest: Boolean) -> Unit)? = null,
+    onForwardMessage: ((targetChat: ChatConversation, original: ChatMessage) -> Unit)? = null,
+    onSendReplyMessage: ((
+        chat: ChatConversation,
+        text: String,
+        replyToMessageId: String,
+        replyToSenderName: String,
+        replyToText: String
+    ) -> Unit)? = null
 ) {
     val activeSeason = remember(seasonalEffectMode) { seasonalEffectMode.resolve() }
     val strings = LocalAppStrings.current
@@ -632,6 +647,11 @@ fun ChatRoomScreen(
     var playingMessageId by remember { mutableStateOf<String?>(null) }
     var speakingMessageId by remember { mutableStateOf<String?>(null) }
     var selectedMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var replyTarget by remember { mutableStateOf<ChatMessage?>(null) }
+    var editTarget by remember { mutableStateOf<ChatMessage?>(null) }
+    var forwardTarget by remember { mutableStateOf<ChatMessage?>(null) }
+    var showInChatSearch by remember { mutableStateOf(false) }
+    var inChatSearchQuery by remember { mutableStateOf("") }
     var showAttachDialog by remember { mutableStateOf(false) }
     var isComposerFocused by remember { mutableStateOf(false) }
 
@@ -683,12 +703,30 @@ fun ChatRoomScreen(
             val mime = context.contentResolver.getType(uri).orEmpty()
             val name = queryDisplayName(context, uri)
             if (mime.startsWith("video/")) {
-                onSendMessage(activeChat, messageInput, "video", name, mime, null, null)
-                messageInput = ""
+                val bytes = try {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                } catch (_: Exception) {
+                    null
+                }
+                if (bytes != null && bytes.size <= 450_000) {
+                    val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                    onSendMessage(activeChat, messageInput, "video", name, mime, b64, null)
+                    messageInput = ""
+                } else {
+                    Toast.makeText(
+                        context,
+                        "Vidéo trop volumineuse (> 450 Ko). Partagez un court extrait ou activez Firebase Storage.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             } else {
                 val b64 = DocumentGenerators.compressUriImageToBase64(context, uri)
-                onSendMessage(activeChat, messageInput, "image", name, mime.ifBlank { "image/jpeg" }, b64, null)
-                messageInput = ""
+                if (b64 != null) {
+                    onSendMessage(activeChat, messageInput, "image", name, mime.ifBlank { "image/jpeg" }, b64, null)
+                    messageInput = ""
+                } else {
+                    Toast.makeText(context, "Impossible de charger cette image.", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
@@ -705,11 +743,17 @@ fun ChatRoomScreen(
             } catch (_: Exception) {
                 null
             }
-            val b64 = if (bytes != null && bytes.size <= 450_000) {
-                Base64.encodeToString(bytes, Base64.NO_WRAP)
-            } else null
-            onSendMessage(activeChat, messageInput, "document", name, mime, b64, null)
-            messageInput = ""
+            if (bytes != null && bytes.size <= 450_000) {
+                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                onSendMessage(activeChat, messageInput, "document", name, mime, b64, null)
+                messageInput = ""
+            } else {
+                Toast.makeText(
+                    context,
+                    "Document trop volumineux (> 450 Ko) pour l'envoi direct sans Firebase Storage.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 
@@ -738,11 +782,22 @@ fun ChatRoomScreen(
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
                             Text(roomTitle, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (chat?.group == true) {
+                            val subtitleText = when {
+                                chat?.group == true -> "${chat.memberUids.size} membres"
+                                !peerSubtitle.isNullOrBlank() -> peerSubtitle
+                                else -> null
+                            }
+                            if (subtitleText != null) {
                                 Text(
-                                    text = "${chat.memberUids.size} membres",
+                                    text = subtitleText,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (subtitleText.contains("En ligne", ignoreCase = true) || subtitleText.contains("Online", ignoreCase = true)) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -751,6 +806,20 @@ fun ChatRoomScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("chat_back_btn")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = strings.cancelAction)
+                    }
+                },
+                actions = {
+                    IconButton(
+                        onClick = {
+                            showInChatSearch = !showInChatSearch
+                            if (!showInChatSearch) inChatSearchQuery = ""
+                        },
+                        modifier = Modifier.testTag("chat_search_toggle_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (showInChatSearch) Icons.Filled.Close else Icons.Filled.Search,
+                            contentDescription = "Rechercher dans la discussion"
+                        )
                     }
                 },
                 windowInsets = WindowInsets.statusBars.union(WindowInsets.displayCutout)
@@ -767,6 +836,31 @@ fun ChatRoomScreen(
         ) {
             SeasonalChatBackdrop(season = activeSeason)
             Column(modifier = Modifier.fillMaxSize()) {
+                if (showInChatSearch) {
+                    OutlinedTextField(
+                        value = inChatSearchQuery,
+                        onValueChange = { inChatSearchQuery = it },
+                        singleLine = true,
+                        placeholder = { Text("Rechercher dans les messages…") },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (inChatSearchQuery.isNotEmpty()) {
+                                IconButton(onClick = { inChatSearchQuery = "" }) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Effacer")
+                                }
+                            }
+                        },
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)
+                        ),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .testTag("chat_in_room_search_input")
+                    )
+                }
                 Box(modifier = Modifier.weight(1f)) {
                 when (messagesState) {
                     is UiState.Loading -> {
@@ -782,13 +876,22 @@ fun ChatRoomScreen(
                         )
                     }
                     is UiState.Success -> {
+                        val filteredMessages = remember(messages, inChatSearchQuery) {
+                            val q = inChatSearchQuery.trim().lowercase()
+                            if (q.isEmpty()) messages
+                            else messages.filter {
+                                it.text.lowercase().contains(q) ||
+                                    it.attachmentName.orEmpty().lowercase().contains(q) ||
+                                    it.senderName.lowercase().contains(q)
+                            }
+                        }
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
                             contentPadding = PaddingValues(12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            items(messages, key = { it.id }) { msg ->
+                            items(filteredMessages, key = { it.id }) { msg ->
                                 val isMine = msg.senderId == currentUserId
                                 val otherMembers = msg.memberUids.filter { it != currentUserId }
                                 val isReadByPeer = otherMembers.any { msg.readBy.contains(it) }
@@ -830,6 +933,54 @@ fun ChatRoomScreen(
                                                 Spacer(modifier = Modifier.height(2.dp))
                                             }
 
+                                            if (msg.forwarded && !msg.deletedForEveryone) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.AutoMirrored.Filled.Forward,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                    Text(
+                                                        text = "Transféré",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontStyle = FontStyle.Italic,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.height(2.dp))
+                                            }
+
+                                            if (!msg.replyToText.isNullOrBlank() && !msg.deletedForEveryone) {
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
+                                                        Text(
+                                                            text = msg.replyToSenderName.orEmpty().ifBlank { "Message" },
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.primary,
+                                                            fontWeight = FontWeight.Bold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = msg.replyToText,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                            }
+
                                             if (msg.deletedForEveryone) {
                                                 Text(
                                                     text = strings.messageDeletedPlaceholder,
@@ -862,13 +1013,31 @@ fun ChatRoomScreen(
                                                         }
                                                     }
                                                     "video" -> {
-                                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                                            Icon(Icons.Filled.Videocam, contentDescription = null)
-                                                            Spacer(modifier = Modifier.width(6.dp))
-                                                            Text(
-                                                                text = msg.attachmentName ?: "Vidéo",
-                                                                style = MaterialTheme.typography.labelMedium
-                                                            )
+                                                        Surface(
+                                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            modifier = Modifier.clickable(enabled = !msg.attachmentData.isNullOrBlank()) {
+                                                                val b64 = msg.attachmentData ?: return@clickable
+                                                                val ok = DocumentGenerators.openBase64Attachment(
+                                                                    context,
+                                                                    b64,
+                                                                    msg.attachmentName ?: "video.mp4",
+                                                                    msg.attachmentMime ?: "video/mp4"
+                                                                )
+                                                                if (!ok) Toast.makeText(context, "Impossible d'ouvrir la vidéo.", Toast.LENGTH_SHORT).show()
+                                                            }
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier.padding(8.dp),
+                                                                verticalAlignment = Alignment.CenterVertically
+                                                            ) {
+                                                                Icon(Icons.Filled.Videocam, contentDescription = null)
+                                                                Spacer(modifier = Modifier.width(6.dp))
+                                                                Text(
+                                                                    text = msg.attachmentName ?: "Vidéo",
+                                                                    style = MaterialTheme.typography.labelMedium
+                                                                )
+                                                            }
                                                         }
                                                         Spacer(modifier = Modifier.height(4.dp))
                                                     }
@@ -877,6 +1046,16 @@ fun ChatRoomScreen(
                                                             modifier = Modifier
                                                                 .clip(RoundedCornerShape(10.dp))
                                                                 .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                                .clickable(enabled = !msg.attachmentData.isNullOrBlank()) {
+                                                                    val b64 = msg.attachmentData ?: return@clickable
+                                                                    val ok = DocumentGenerators.openBase64Attachment(
+                                                                        context,
+                                                                        b64,
+                                                                        msg.attachmentName ?: "document",
+                                                                        msg.attachmentMime ?: "*/*"
+                                                                    )
+                                                                    if (!ok) Toast.makeText(context, "Aucune application compatible pour ouvrir ce fichier.", Toast.LENGTH_SHORT).show()
+                                                                }
                                                                 .padding(8.dp),
                                                             verticalAlignment = Alignment.CenterVertically
                                                         ) {
@@ -950,12 +1129,45 @@ fun ChatRoomScreen(
                                                 }
                                             }
 
+                                            if (msg.reactions.isNotEmpty() && !msg.deletedForEveryone) {
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                val grouped = msg.reactions.values.groupingBy { it }.eachCount()
+                                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    grouped.forEach { (emoji, count) ->
+                                                        Surface(
+                                                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                                                            shape = RoundedCornerShape(12.dp),
+                                                            tonalElevation = 1.dp,
+                                                            modifier = Modifier.clickable(enabled = onReactMessage != null && chat != null) {
+                                                                if (chat != null) {
+                                                                    onReactMessage?.invoke(chat.id, msg.id, msg.reactions, emoji)
+                                                                }
+                                                            }
+                                                        ) {
+                                                            Text(
+                                                                text = if (count > 1) "$emoji $count" else emoji,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+
                                             Spacer(modifier = Modifier.height(4.dp))
                                             Row(
                                                 modifier = Modifier.align(Alignment.End),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
+                                                if (msg.edited && !msg.deletedForEveryone) {
+                                                    Text(
+                                                        text = "Modifié",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontStyle = FontStyle.Italic,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
                                                 val timeText = msg.createdAt?.toDate()?.let {
                                                     SimpleDateFormat("HH:mm", Locale.getDefault()).format(it)
                                                 } ?: ""
@@ -979,6 +1191,57 @@ fun ChatRoomScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // Reply or Edit preview strip above composer
+            val activeReply = replyTarget
+            val activeEdit = editTarget
+            if (activeReply != null || activeEdit != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                    tonalElevation = 2.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (activeEdit != null) Icons.Filled.Edit else Icons.AutoMirrored.Filled.Reply,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (activeEdit != null) "Modifier le message" else "Réponse à ${activeReply?.senderName.orEmpty()}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = (activeEdit?.text ?: activeReply?.text).orEmpty().ifBlank { "Pièce jointe" },
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                if (activeEdit != null) messageInput = ""
+                                replyTarget = null
+                                editTarget = null
+                            }
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Annuler")
                         }
                     }
                 }
@@ -1146,8 +1409,26 @@ fun ChatRoomScreen(
                                 IconButton(
                                     onClick = {
                                         val activeChat = chat ?: return@IconButton
-                                        if (messageInput.isNotBlank()) {
-                                            onSendMessage(activeChat, messageInput, "text", null, null, null, null)
+                                        val clean = messageInput.trim()
+                                        if (clean.isNotEmpty()) {
+                                            val editing = editTarget
+                                            val replying = replyTarget
+                                            if (editing != null && onEditMessage != null) {
+                                                val isLatest = messages.lastOrNull()?.id == editing.id
+                                                onEditMessage(activeChat.id, editing.id, clean, isLatest)
+                                                editTarget = null
+                                            } else if (replying != null && onSendReplyMessage != null) {
+                                                onSendReplyMessage(
+                                                    activeChat,
+                                                    clean,
+                                                    replying.id,
+                                                    replying.senderName,
+                                                    replying.text.ifBlank { replying.attachmentName ?: "Pièce jointe" }
+                                                )
+                                                replyTarget = null
+                                            } else {
+                                                onSendMessage(activeChat, clean, "text", null, null, null, null)
+                                            }
                                             messageInput = ""
                                         }
                                     },
@@ -1305,7 +1586,86 @@ fun ChatRoomScreen(
                     selectedMessage = null
                 }
             } else null,
+            selectedReaction = targetMsg.reactions[currentUserId],
+            onReact = if (!targetMsg.deletedForEveryone && onReactMessage != null) {
+                { emoji ->
+                    onReactMessage(chat.id, targetMsg.id, targetMsg.reactions, emoji)
+                    selectedMessage = null
+                }
+            } else null,
+            onReply = if (!targetMsg.deletedForEveryone && onSendReplyMessage != null) {
+                {
+                    editTarget = null
+                    replyTarget = targetMsg
+                    selectedMessage = null
+                }
+            } else null,
+            onEdit = if (isMine && hasText && targetMsg.messageType == "text" && onEditMessage != null) {
+                {
+                    replyTarget = null
+                    editTarget = targetMsg
+                    messageInput = targetMsg.text
+                    selectedMessage = null
+                }
+            } else null,
+            onForward = if (!targetMsg.deletedForEveryone && onForwardMessage != null && availableChats.isNotEmpty()) {
+                {
+                    forwardTarget = targetMsg
+                    selectedMessage = null
+                }
+            } else null,
+            onOpenAttachment = if (!targetMsg.deletedForEveryone && !targetMsg.attachmentData.isNullOrBlank() && (targetMsg.messageType == "document" || targetMsg.messageType == "video")) {
+                {
+                    val ok = DocumentGenerators.openBase64Attachment(
+                        context,
+                        targetMsg.attachmentData,
+                        targetMsg.attachmentName ?: "fichier_ltb",
+                        targetMsg.attachmentMime ?: "*/*"
+                    )
+                    if (!ok) Toast.makeText(context, "Impossible d'ouvrir ce fichier.", Toast.LENGTH_SHORT).show()
+                    selectedMessage = null
+                }
+            } else null,
             onDismiss = { selectedMessage = null }
+        )
+    }
+
+    val fwdMsg = forwardTarget
+    if (fwdMsg != null && onForwardMessage != null) {
+        AlertDialog(
+            onDismissRequest = { forwardTarget = null },
+            title = { Text("Transférer vers…") },
+            text = {
+                LazyColumn(modifier = Modifier.heightIn(max = 280.dp)) {
+                    items(availableChats, key = { it.id }) { targetChat ->
+                        val label = if (targetChat.group) targetChat.title else {
+                            targetChat.memberNames.entries.firstOrNull { it.key != currentUserId }?.value ?: targetChat.title
+                        }
+                        Surface(
+                            onClick = {
+                                onForwardMessage(targetChat, fwdMsg)
+                                Toast.makeText(context, "Message transféré vers $label", Toast.LENGTH_SHORT).show()
+                                forwardTarget = null
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                UserAvatar(name = label, photoUrl = null, size = 34.dp, isGroup = targetChat.group)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { forwardTarget = null }) {
+                    Text(strings.cancelAction)
+                }
+            }
         )
     }
 }

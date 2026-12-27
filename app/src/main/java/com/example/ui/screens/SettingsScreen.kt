@@ -51,9 +51,8 @@ import androidx.compose.material.icons.filled.LocalFlorist
 import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.ShapeLine
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Button
@@ -128,7 +127,11 @@ fun SettingsScreen(
     onAnimationsEnabledChange: (Boolean) -> Unit,
     onNotificationsToggle: (Boolean) -> Unit,
     onSaveAiApiKey: (String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    showOnlineStatus: Boolean = true,
+    showLastSeen: Boolean = true,
+    readReceiptsEnabled: Boolean = true,
+    onPrivacyChange: ((Boolean, Boolean, Boolean) -> Unit)? = null
 ) {
     val strings = LocalAppStrings.current
     val currentLanguage = LocalAppLanguage.current
@@ -136,8 +139,9 @@ fun SettingsScreen(
     val isFrench = currentLanguage == AppLanguage.FR
     BackHandler(onBack = onBack)
 
-    var aiKeyInput by remember(preferences.aiApiKey) { mutableStateOf(preferences.aiApiKey) }
-    var showAiKey by remember { mutableStateOf(false) }
+    var localShowOnline by remember(showOnlineStatus) { mutableStateOf(showOnlineStatus) }
+    var localShowLastSeen by remember(showLastSeen) { mutableStateOf(showLastSeen) }
+    var localReadReceipts by remember(readReceiptsEnabled) { mutableStateOf(readReceiptsEnabled) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var hasSystemNotifPermission by remember {
@@ -639,59 +643,105 @@ fun SettingsScreen(
                     }
                 }
 
-                // 7. On-device LTB AI Key
+                // 7. Messagerie — Confidentialité
                 SettingsSectionCard(
-                    title = strings.aiKeySectionTitle,
-                    subtitle = strings.aiKeyHint,
-                    icon = Icons.Filled.Key
+                    title = if (isFrench) "Confidentialité" else "Privacy",
+                    subtitle = if (isFrench) {
+                        "Contrôlez ce que les autres membres voient sur votre activité."
+                    } else {
+                        "Control what other members see about your activity."
+                    },
+                    icon = Icons.Filled.Security
                 ) {
-                    OutlinedTextField(
-                        value = aiKeyInput,
-                        onValueChange = { aiKeyInput = it },
-                        label = { Text(strings.aiKeyLabel) },
-                        singleLine = true,
-                        visualTransformation = if (showAiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showAiKey = !showAiKey }) {
-                                Icon(
-                                    imageVector = if (showAiKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                                    contentDescription = strings.aiKeyLabel
-                                )
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("settings_ai_key_input")
-                    )
-                    val trimmedKey = normalizeGeminiApiKey(aiKeyInput)
-                    val isKeyValid = trimmedKey.isEmpty() || isValidGeminiApiKeyFormat(trimmedKey)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Button(
-                            onClick = {
-                                onSaveAiApiKey(trimmedKey)
-                                Toast.makeText(context, strings.aiKeySavedMessage, Toast.LENGTH_SHORT).show()
+                        Text(
+                            text = if (isFrench) "Afficher mon statut en ligne" else "Show online status",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = localShowOnline,
+                            onCheckedChange = { enabled ->
+                                localShowOnline = enabled
+                                onPrivacyChange?.invoke(enabled, localShowLastSeen, localReadReceipts)
                             },
-                            enabled = isKeyValid && trimmedKey.isNotEmpty(),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("settings_ai_key_save_btn")
+                            modifier = Modifier.testTag("privacy_online_switch")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isFrench) "Afficher ma dernière connexion" else "Show last seen",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = localShowLastSeen,
+                            onCheckedChange = { enabled ->
+                                localShowLastSeen = enabled
+                                onPrivacyChange?.invoke(localShowOnline, enabled, localReadReceipts)
+                            },
+                            modifier = Modifier.testTag("privacy_last_seen_switch")
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isFrench) "Confirmations de lecture (coches bleues)" else "Read receipts (blue checks)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Switch(
+                            checked = localReadReceipts,
+                            onCheckedChange = { enabled ->
+                                localReadReceipts = enabled
+                                onPrivacyChange?.invoke(localShowOnline, localShowLastSeen, enabled)
+                            },
+                            modifier = Modifier.testTag("privacy_receipts_switch")
+                        )
+                    }
+                }
+
+                // 8. LTB AI server-side key security
+                SettingsSectionCard(
+                    title = if (isFrench) "Sécurité serveur LTB AI" else "LTB AI Server Security",
+                    subtitle = if (isFrench) {
+                        "Les clés d'intelligence artificielle restent protégées côté serveur. Aucune clé secrète n'est exposée sur le téléphone."
+                    } else {
+                        "AI keys stay protected on the server. No secret API key is exposed inside the Android app."
+                    },
+                    icon = Icons.Filled.Key
+                ) {
+                    Text(
+                        text = if (isFrench) {
+                            "Relais sécurisé Firebase Auth actif."
+                        } else {
+                            "Firebase Auth secured server relay active."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (preferences.aiApiKey.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                onSaveAiApiKey("")
+                                Toast.makeText(
+                                    context,
+                                    if (isFrench) "Ancienne clé locale effacée du téléphone." else "Legacy local key cleared.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            modifier = Modifier.testTag("settings_ai_key_clear_btn")
                         ) {
-                            Text(strings.saveProfile)
-                        }
-                        if (preferences.aiApiKey.isNotBlank()) {
-                            OutlinedButton(
-                                onClick = {
-                                    aiKeyInput = ""
-                                    onSaveAiApiKey("")
-                                    Toast.makeText(context, strings.aiKeyClearButton, Toast.LENGTH_SHORT).show()
-                                },
-                                modifier = Modifier.testTag("settings_ai_key_clear_btn")
-                            ) {
-                                Text(strings.aiKeyClearButton)
-                            }
+                            Text(if (isFrench) "Supprimer l'ancienne clé locale" else "Clear legacy local key")
                         }
                     }
                 }

@@ -70,6 +70,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.ManageSearch
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
@@ -202,7 +203,10 @@ fun LtbAiScreen(
     localImages: Map<String, Bitmap> = emptyMap(),
     isGeneratingImage: Boolean = false,
     onGenerateImage: (prompt: String, language: AppLanguage, inputImage: Bitmap?, inputImageName: String?) -> Unit = { _, _, _, _ -> },
-    onLoadLocalImages: (List<AiMessage>) -> Unit = {}
+    onLoadLocalImages: (List<AiMessage>) -> Unit = {},
+    onOpenMemoryAndTasks: () -> Unit = {},
+    toolBanner: String? = null,
+    onClearToolBanner: () -> Unit = {}
 ) {
     val activeSeason = remember(seasonalEffectMode) { seasonalEffectMode.resolve() }
     val strings = LocalAppStrings.current
@@ -663,6 +667,15 @@ fun LtbAiScreen(
                         Icon(Icons.Filled.History, contentDescription = strings.aiSessionsDrawer)
                     }
                     IconButton(
+                        onClick = onOpenMemoryAndTasks,
+                        modifier = Modifier.testTag("ai_memory_tasks_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Psychology,
+                            contentDescription = "Mémoire et tâches LTB AI"
+                        )
+                    }
+                    IconButton(
                         onClick = { showToolsDialog = true },
                         modifier = Modifier.testTag("ai_tools_menu_btn")
                     ) {
@@ -673,6 +686,43 @@ fun LtbAiScreen(
                         modifier = Modifier.testTag("ai_new_session_btn")
                     ) {
                         Icon(Icons.Filled.Add, contentDescription = strings.aiNewSession)
+                    }
+                }
+            }
+
+            // Dismissible confirmation banner when a function-calling tool saves memory or queues a task
+            AnimatedVisibility(visible = !toolBanner.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Psychology,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = toolBanner.orEmpty(),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onOpenMemoryAndTasks) {
+                            Text("Voir")
+                        }
+                        IconButton(onClick = onClearToolBanner) {
+                            Icon(Icons.Filled.Close, contentDescription = "Fermer", modifier = Modifier.size(18.dp))
+                        }
                     }
                 }
             }

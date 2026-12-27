@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.AppLanguage
+import com.example.core.NotificationHelper
+import com.example.data.model.AiMemoryItem
 import com.example.data.model.AiMessage
 import com.example.data.model.AiSearchDateFilter
 import com.example.data.model.AiSearchQuery
@@ -14,11 +16,16 @@ import com.example.data.model.AiSearchTypeFilter
 import com.example.data.model.AiSession
 import com.example.data.model.AiStreamState
 import com.example.data.model.AiStudyMode
+import com.example.data.model.AiTaskItem
+import com.example.data.model.AiToolCall
 import com.example.data.model.UiState
 import com.example.data.repository.AiRepository
 import com.example.tools.AiImageStorage
+import com.example.tools.AiToolEngine
+import com.example.tools.DocumentGenerators
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -29,6 +36,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class AiAssistantViewModel(
     private val repository: AiRepository,
@@ -85,6 +93,40 @@ class AiAssistantViewModel(
     private val _isGeneratingImage = MutableStateFlow(false)
     val isGeneratingImage: StateFlow<Boolean> = _isGeneratingImage.asStateFlow()
 
+    val memoriesState: StateFlow<UiState<List<AiMemoryItem>>> = repository.observeMemories(currentUserId)
+        .map<List<AiMemoryItem>, UiState<List<AiMemoryItem>>> { UiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            emit(UiState.Error((firestoreError ?: error).message ?: "Impossible de charger la mémoire"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = UiState.Loading
+        )
+
+    val tasksState: StateFlow<UiState<List<AiTaskItem>>> = repository.observeTasks(currentUserId)
+        .map<List<AiTaskItem>, UiState<List<AiTaskItem>>> { UiState.Success(it) }
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            emit(UiState.Error((firestoreError ?: error).message ?: "Impossible de charger les tâches"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = UiState.Loading
+        )
+
+    private val _lastToolBanner = MutableStateFlow<String?>(null)
+    val lastToolBanner: StateFlow<String?> = _lastToolBanner.asStateFlow()
+
+    private val activeTaskJobs = mutableMapOf<String, Job>()
     private var activeTurnJob: Job? = null
 
     val currentSession: StateFlow<AiSession?> = combine(
@@ -248,6 +290,8 @@ class AiAssistantViewModel(
             }
 
             val history = allMessagesFlow.value.filter { it.sessionId == session.id }
+            val currentMemories = (memoriesState.value as? UiState.Success)?.data.orEmpty()
+            val memoryContext = AiToolEngine.buildMemoryContextPrompt(currentMemories)
             _streamState.value = AiStreamState.Loading
 
             val result = repository.streamAssistantTurn(
@@ -261,6 +305,8 @@ class AiAssistantViewModel(
                 attachmentName = attachmentName,
                 attachedImage = attachedImage,
                 documentTextContext = documentTextContext,
+                memoryContext = memoryContext,
+                onToolCalls = { calls -> handleToolCalls(calls) },
                 onChunk = { partial ->
                     _streamState.value = AiStreamState.Streaming(partial)
                 }
@@ -275,6 +321,244 @@ class AiAssistantViewModel(
                 }
             )
         }
+    }
+
+    private fun handleToolCalls(calls: List<AiToolCall>) {
+        viewModelScope.launch {
+            val summaries = mutableListOf<String>()
+            calls.forEach { call ->
+                when (call.name) {
+                    "save_memory" -> {
+                        val title = call.args["title"].orEmpty().ifBlank { "Mémoire LTB AI" }
+                        val content = call.args["content"].orEmpty()
+                        val category = call.args["category"].orEmpty().ifBlank { "fact" }
+                        val persistence = call.args["persistence"].orEmpty().ifBlank { "persistent" }
+                        if (content.isNotBlank()) {
+                            repository.upsertMemory(
+                                title = title,
+                                content = content,
+                                category = category,
+                                persistence = persistence
+                            ).onSuccess {
+                                summaries.add("Mémorisé : $title")
+                            }
+                        }
+                    }
+                    "queue_task" -> {
+                        val title = call.args["title"].orEmpty().ifBlank { "Tâche LTB AI" }
+                        val taskPrompt = call.args["prompt"].orEmpty().ifBlank { title }
+                        val taskType = call.args["taskType"].orEmpty().ifBlank { "analysis" }
+                        val needsConfirm = call.args["requiresConfirmation"]?.equals("true", ignoreCase = true) == true
+                        repository.createTask(
+                            title = title,
+                            prompt = taskPrompt,
+                            taskType = taskType,
+                            requiresConfirmation = needsConfirm
+                        ).onSuccess {
+                            summaries.add("Tâche ajoutée : $title")
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+            if (summaries.isNotEmpty()) {
+                _lastToolBanner.value = summaries.joinToString(" • ")
+            }
+        }
+    }
+
+    fun clearToolBanner() {
+        _lastToolBanner.value = null
+    }
+
+    fun saveMemory(
+        title: String,
+        content: String,
+        category: String = "fact",
+        persistence: String = "persistent"
+    ) {
+        viewModelScope.launch {
+            repository.upsertMemory(
+                title = title,
+                content = content,
+                category = category,
+                persistence = persistence
+            ).onSuccess {
+                _lastToolBanner.value = "Mémoire enregistrée : $title"
+            }.onFailure { err ->
+                _lastToolBanner.value = err.localizedMessage ?: "Erreur d'enregistrement"
+            }
+        }
+    }
+
+    fun updateMemory(
+        memoryId: String,
+        title: String,
+        content: String,
+        category: String,
+        persistence: String
+    ) {
+        viewModelScope.launch {
+            repository.upsertMemory(
+                memoryId = memoryId,
+                title = title,
+                content = content,
+                category = category,
+                persistence = persistence
+            ).onSuccess {
+                _lastToolBanner.value = "Mémoire mise à jour"
+            }
+        }
+    }
+
+    fun deleteMemory(memoryId: String) {
+        viewModelScope.launch {
+            repository.deleteMemory(memoryId)
+        }
+    }
+
+    fun createTask(
+        title: String,
+        prompt: String,
+        taskType: String,
+        requiresConfirmation: Boolean = false
+    ) {
+        viewModelScope.launch {
+            repository.createTask(
+                title = title,
+                prompt = prompt,
+                taskType = taskType,
+                requiresConfirmation = requiresConfirmation
+            ).onSuccess {
+                _lastToolBanner.value = "Tâche créée : ${it.title}"
+            }.onFailure { err ->
+                _lastToolBanner.value = err.localizedMessage ?: "Impossible de créer la tâche"
+            }
+        }
+    }
+
+    fun confirmTask(taskId: String) {
+        viewModelScope.launch {
+            repository.updateTask(
+                taskId = taskId,
+                status = "pending",
+                confirmed = true
+            )
+        }
+    }
+
+    fun pauseTask(taskId: String) {
+        activeTaskJobs.remove(taskId)?.cancel()
+        viewModelScope.launch {
+            repository.updateTask(taskId = taskId, status = "paused")
+        }
+    }
+
+    fun deleteTask(taskId: String) {
+        activeTaskJobs.remove(taskId)?.cancel()
+        viewModelScope.launch {
+            repository.deleteTask(taskId)
+        }
+    }
+
+    fun runTask(context: Context, task: AiTaskItem, language: AppLanguage) {
+        if (task.requiresConfirmation && !task.confirmed) {
+            _lastToolBanner.value = "Confirme d'abord cette tâche avant de la lancer."
+            return
+        }
+        val appContext = context.applicationContext
+        activeTaskJobs.remove(task.id)?.cancel()
+        val job = viewModelScope.launch {
+            try {
+                repository.updateTask(
+                    taskId = task.id,
+                    status = "running",
+                    progress = 20,
+                    resultSummary = "Préparation et analyse par LTB AI..."
+                )
+                val formattedPrompt = when (task.taskType) {
+                    "excel" -> "Génère un tableau structuré en Markdown (colonnes séparées par |) sans texte inutile autour pour : ${task.prompt}"
+                    "pdf", "word" -> "Rédige un document professionnel bien structuré avec titres clairs (##) pour : ${task.prompt}"
+                    else -> task.prompt
+                }
+                val aiOutcome = repository.generateQuickAiText(
+                    prompt = formattedPrompt,
+                    language = language
+                )
+                val generatedText = aiOutcome.getOrElse { err ->
+                    repository.updateTask(
+                        taskId = task.id,
+                        status = "failed",
+                        resultSummary = err.localizedMessage ?: "Échec de l'exécution"
+                    )
+                    return@launch
+                }
+
+                repository.updateTask(
+                    taskId = task.id,
+                    progress = 65,
+                    resultSummary = "Création du livrable..."
+                )
+
+                val outputFileName: String? = withContext(Dispatchers.IO) {
+                    runCatching {
+                        when (task.taskType) {
+                            "pdf" -> DocumentGenerators.generatePdfFile(
+                                appContext,
+                                task.title,
+                                generatedText
+                            ).first.name
+                            "word" -> DocumentGenerators.generateDocxFile(
+                                appContext,
+                                task.title,
+                                generatedText
+                            ).name
+                            "excel" -> {
+                                val rows = AiToolEngine.parseTableRows(generatedText)
+                                    .ifEmpty { listOf(listOf("Élément", "Détail"), listOf(task.title, generatedText.take(240))) }
+                                DocumentGenerators.generateXlsxFile(
+                                    appContext,
+                                    task.title,
+                                    rows
+                                ).name
+                            }
+                            else -> null
+                        }
+                    }.getOrNull()
+                }
+
+                val summary = if (outputFileName != null) {
+                    "Fichier prêt : $outputFileName\n\n${generatedText.take(1800)}"
+                } else {
+                    generatedText.take(2400)
+                }
+
+                repository.updateTask(
+                    taskId = task.id,
+                    status = "completed",
+                    progress = 100,
+                    resultSummary = summary,
+                    outputFileName = outputFileName
+                )
+                _lastToolBanner.value = "Tâche terminée : ${task.title}"
+                NotificationHelper.showTaskCompletedNotification(
+                    context = appContext,
+                    taskTitle = task.title,
+                    summary = outputFileName?.let { "Livrable $it prêt à partager." } ?: generatedText.take(120)
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                repository.updateTask(
+                    taskId = task.id,
+                    status = "failed",
+                    resultSummary = e.localizedMessage ?: "Erreur interne"
+                )
+            } finally {
+                activeTaskJobs.remove(task.id)
+            }
+        }
+        activeTaskJobs[task.id] = job
     }
 
     fun runToolAnalysis(

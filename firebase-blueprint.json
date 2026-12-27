@@ -29,6 +29,10 @@
           "description": "Preferred color theme"
         },
         "notificationsEnabled": { "type": "boolean", "description": "In-app and notification preference" },
+        "showOnlineStatus": { "type": "boolean", "description": "Privacy toggle for online status" },
+        "showLastSeen": { "type": "boolean", "description": "Privacy toggle for last seen timestamp" },
+        "readReceiptsEnabled": { "type": "boolean", "description": "Privacy toggle for read receipts" },
+        "lastSeenAt": { "type": "string", "format": "date-time", "description": "Last seen timestamp" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp" }
       },
@@ -49,6 +53,9 @@
         "schoolName": { "type": "string", "description": "School name" },
         "discoverable": { "type": "boolean", "description": "Whether user appears in chat directory" },
         "online": { "type": "boolean", "description": "Online presence flag" },
+        "showOnlineStatus": { "type": "boolean", "description": "Whether peer displays online badge" },
+        "showLastSeen": { "type": "boolean", "description": "Whether peer displays last seen time" },
+        "lastSeenAt": { "type": "string", "format": "date-time", "description": "Last activity timestamp" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -74,7 +81,7 @@
     },
     "ChatMessage": {
       "title": "ChatMessage",
-      "description": "Message inside a conversation supporting text, voice notes, images, videos, and documents.",
+      "description": "Message inside a conversation supporting text, voice notes, images, videos, documents, reactions, replies, edits, and forwarding.",
       "type": "object",
       "properties": {
         "chatId": { "type": "string" },
@@ -89,6 +96,12 @@
         "attachmentMime": { "type": "string" },
         "attachmentData": { "type": "string" },
         "durationMs": { "type": "integer" },
+        "reactions": { "type": "object", "description": "Map of userId to single emoji reaction" },
+        "replyToMessageId": { "type": "string" },
+        "replyToSenderName": { "type": "string" },
+        "replyToText": { "type": "string" },
+        "forwarded": { "type": "boolean" },
+        "edited": { "type": "boolean" },
         "memberUids": { "type": "array" },
         "deliveredTo": { "type": "array" },
         "readBy": { "type": "array" },
@@ -130,6 +143,41 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "sessionId", "sessionTitle", "role", "text", "attachmentType", "createdAt", "updatedAt"]
+    },
+    "AiMemoryItem": {
+      "title": "AiMemoryItem",
+      "description": "Owner-controlled persistent or temporary memory record for LTB AI.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "content": { "type": "string" },
+        "category": { "type": "string", "enum": ["preference", "fact", "project", "task"] },
+        "persistence": { "type": "string", "enum": ["persistent", "temporary"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "content", "category", "persistence", "createdAt", "updatedAt"]
+    },
+    "AiTaskItem": {
+      "title": "AiTaskItem",
+      "description": "Background-persistent task queue item executed by LTB AI with progress tracking and confirmation gating.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "prompt": { "type": "string" },
+        "taskType": { "type": "string", "enum": ["pdf", "word", "excel", "research", "analysis"] },
+        "status": { "type": "string", "enum": ["pending", "running", "paused", "completed", "failed", "needs_confirmation"] },
+        "progress": { "type": "integer" },
+        "resultSummary": { "type": "string" },
+        "outputFileName": { "type": "string" },
+        "requiresConfirmation": { "type": "boolean" },
+        "confirmed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "prompt", "taskType", "status", "progress", "resultSummary", "requiresConfirmation", "confirmed", "createdAt", "updatedAt"]
     },
     "SchoolAnnouncement": {
       "title": "SchoolAnnouncement",
@@ -175,6 +223,14 @@
     "/users/{userId}/ai_messages/{messageId}": {
       "schema": { "$ref": "#/entities/AiMessage" },
       "description": "LTB AI messages across all sessions enabling fast advanced keyword search."
+    },
+    "/users/{userId}/ai_memories/{memoryId}": {
+      "schema": { "$ref": "#/entities/AiMemoryItem" },
+      "description": "LTB AI persistent and temporary memories owned by the user."
+    },
+    "/users/{userId}/ai_tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/AiTaskItem" },
+      "description": "LTB AI background task queue with progress tracking owned by the user."
     },
     "/announcements/{announcementId}": {
       "schema": { "$ref": "#/entities/SchoolAnnouncement" },

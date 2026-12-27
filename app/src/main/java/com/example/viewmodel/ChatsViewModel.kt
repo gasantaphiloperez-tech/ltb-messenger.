@@ -190,7 +190,11 @@ class ChatsViewModel(
         attachmentName: String? = null,
         attachmentMime: String? = null,
         attachmentData: String? = null,
-        durationMs: Long? = null
+        durationMs: Long? = null,
+        replyToMessageId: String? = null,
+        replyToSenderName: String? = null,
+        replyToText: String? = null,
+        forwarded: Boolean = false
     ) {
         viewModelScope.launch {
             repository.sendMessage(
@@ -201,14 +205,53 @@ class ChatsViewModel(
                 attachmentName = attachmentName,
                 attachmentMime = attachmentMime,
                 attachmentData = attachmentData,
-                durationMs = durationMs
+                durationMs = durationMs,
+                replyToMessageId = replyToMessageId,
+                replyToSenderName = replyToSenderName,
+                replyToText = replyToText,
+                forwarded = forwarded
             ).onFailure { _actionError.value = it.localizedMessage }
         }
     }
 
-    fun markMessagesAsRead(chatId: String, messages: List<ChatMessage>) {
+    fun toggleReaction(
+        chatId: String,
+        messageId: String,
+        currentReactions: Map<String, String>,
+        emoji: String
+    ) {
         viewModelScope.launch {
-            repository.markMessagesDeliveredAndRead(chatId, messages, currentUserId)
+            repository.toggleReaction(chatId, messageId, currentReactions, emoji)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun editMessage(
+        chatId: String,
+        messageId: String,
+        newText: String,
+        isLatest: Boolean
+    ) {
+        viewModelScope.launch {
+            repository.editMessageText(chatId, messageId, newText, isLatest)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun forwardMessage(
+        targetChat: ChatConversation,
+        senderName: String,
+        original: ChatMessage
+    ) {
+        viewModelScope.launch {
+            repository.forwardMessage(targetChat, senderName, original)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun markMessagesAsRead(chatId: String, messages: List<ChatMessage>, sendReadReceipt: Boolean = true) {
+        viewModelScope.launch {
+            repository.markMessagesDeliveredAndRead(chatId, messages, currentUserId, sendReadReceipt)
         }
     }
 

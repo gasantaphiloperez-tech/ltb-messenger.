@@ -56,7 +56,7 @@ object NotificationHelper {
             val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
             val audioAttrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT)
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build()
 
@@ -276,6 +276,48 @@ object NotificationHelper {
         try {
             NotificationManagerCompat.from(context).notify(
                 announcement.id.hashCode(),
+                notification
+            )
+        } catch (_: SecurityException) {
+            // Permission revoked concurrently
+        }
+    }
+
+    fun showTaskCompletedNotification(
+        context: Context,
+        taskTitle: String,
+        summary: String
+    ) {
+        playIncomingSoundAndVibrate(context)
+        if (!hasNotificationPermission(context)) return
+        ensureChannel(context)
+        val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            taskTitle.hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notification_message)
+            .setContentTitle("LTB AI • Tâche terminée")
+            .setContentText("$taskTitle — ${summary.take(120)}")
+            .setStyle(NotificationCompat.BigTextStyle().bigText("$taskTitle\n$summary"))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setSound(soundUri)
+            .setVibrate(longArrayOf(0L, 180L, 90L, 180L))
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+        try {
+            NotificationManagerCompat.from(context).notify(
+                "ai_task_${System.currentTimeMillis()}",
+                taskTitle.hashCode(),
                 notification
             )
         } catch (_: SecurityException) {

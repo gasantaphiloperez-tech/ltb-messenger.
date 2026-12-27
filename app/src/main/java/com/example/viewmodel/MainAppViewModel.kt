@@ -215,6 +215,31 @@ class MainAppViewModel(
         }
     }
 
+    fun updatePresence(online: Boolean) {
+        viewModelScope.launch {
+            messagingRepository.updatePresence(online)
+        }
+    }
+
+    fun updatePrivacySettings(
+        showOnlineStatus: Boolean,
+        showLastSeen: Boolean,
+        readReceiptsEnabled: Boolean
+    ) {
+        viewModelScope.launch {
+            val result = messagingRepository.updatePrivacySettings(
+                userId = currentUserId,
+                showOnlineStatus = showOnlineStatus,
+                showLastSeen = showLastSeen,
+                readReceiptsEnabled = readReceiptsEnabled
+            )
+            _statusMessage.value = result.fold(
+                onSuccess = { "OK" },
+                onFailure = { it.localizedMessage ?: "Update failed" }
+            )
+        }
+    }
+
     fun clearStatusMessage() {
         _statusMessage.value = null
     }

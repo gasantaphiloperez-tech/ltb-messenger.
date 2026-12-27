@@ -38,7 +38,9 @@ import androidx.compose.material.icons.filled.ElectricBolt
 import androidx.compose.material.icons.filled.ManageSearch
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Plagiarism
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -72,6 +74,8 @@ import com.example.ui.components.UserAvatar
 
 enum class AppToolRoute(val route: String) {
     CIRCUIT_SIM("tool_circuit_sim"),
+    AI_HUB("tool_ai_hub"),
+    EXCEL_GEN("tool_excel_gen"),
     CALCULATOR("tool_calculator"),
     WORD_GEN("tool_word"),
     PDF_GEN("tool_pdf"),
@@ -96,6 +100,8 @@ fun HomeScreen(
     val recentChats = (chatsState as? UiState.Success)?.data.orEmpty().take(3)
 
     val tools = listOf(
+        Triple(AppToolRoute.AI_HUB, "Mémoire & Tâches IA", Icons.Filled.Psychology),
+        Triple(AppToolRoute.EXCEL_GEN, "Excel (.xlsx)", Icons.Filled.TableChart),
         Triple(AppToolRoute.CIRCUIT_SIM, "Simulateur Électrique", Icons.Filled.ElectricBolt),
         Triple(AppToolRoute.CALCULATOR, strings.toolCalculator, Icons.Filled.Calculate),
         Triple(AppToolRoute.WORD_GEN, strings.toolWordGen, Icons.Filled.Description),

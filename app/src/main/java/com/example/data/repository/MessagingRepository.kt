@@ -286,7 +286,11 @@ class MessagingRepository(
         attachmentName: String? = null,
         attachmentMime: String? = null,
         attachmentData: String? = null,
-        durationMs: Long? = null
+        durationMs: Long? = null,
+        replyToMessageId: String? = null,
+        replyToSenderName: String? = null,
+        replyToText: String? = null,
+        forwarded: Boolean = false
     ): Result<Unit> {
         val chatId = chat.id
         var docPath = "chats/$chatId/messages"
@@ -310,6 +314,10 @@ class MessagingRepository(
                 "attachmentMime" to attachmentMime?.take(120),
                 "attachmentData" to attachmentData?.take(700000),
                 "durationMs" to durationMs?.coerceIn(0L, 600000L),
+                "replyToMessageId" to replyToMessageId?.take(128),
+                "replyToSenderName" to replyToSenderName?.take(80),
+                "replyToText" to replyToText?.take(240),
+                "forwarded" to if (forwarded) true else null,
                 "memberUids" to chat.memberUids,
                 "deliveredTo" to listOf(uid),
                 "readBy" to listOf(uid),
@@ -345,10 +353,158 @@ class MessagingRepository(
         }
     }
 
+    suspend fun toggleReaction(
+        chatId: String,
+        messageId: String,
+        currentReactions: Map<String, String>,
+        emoji: String
+    ): Result<Unit> {
+        val docPath = "chats/$chatId/messages/$messageId"
+        return try {
+            val uid = requireUserId()
+            val updated = HashMap(currentReactions)
+            if (updated[uid] == emoji) {
+                updated.remove(uid)
+            } else {
+                updated[uid] = emoji.take(12)
+            }
+            db.collection("chats").document(chatId)
+                .collection("messages").document(messageId)
+                .update(
+                    mapOf(
+                        "reactions" to updated,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun editMessageText(
+        chatId: String,
+        messageId: String,
+        newText: String,
+        isLatest: Boolean
+    ): Result<Unit> {
+        val docPath = "chats/$chatId/messages/$messageId"
+        return try {
+            requireUserId()
+            val cleanText = newText.trim().take(4000)
+            require(cleanText.isNotEmpty()) { "Edited text cannot be empty" }
+            db.collection("chats").document(chatId)
+                .collection("messages").document(messageId)
+                .update(
+                    mapOf(
+                        "text" to cleanText,
+                        "edited" to true,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            if (isLatest) {
+                runCatching {
+                    db.collection("chats").document(chatId).update(
+                        mapOf(
+                            "lastMessageText" to cleanText.take(500),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun forwardMessage(
+        targetChat: ChatConversation,
+        senderName: String,
+        original: ChatMessage
+    ): Result<Unit> {
+        return sendMessage(
+            chat = targetChat,
+            senderName = senderName,
+            text = original.text,
+            messageType = original.messageType,
+            attachmentName = original.attachmentName,
+            attachmentMime = original.attachmentMime,
+            attachmentData = original.attachmentData,
+            durationMs = original.durationMs,
+            forwarded = true
+        )
+    }
+
+    suspend fun updatePresence(online: Boolean): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        return try {
+            db.collection("public_profiles").document(uid).update(
+                mapOf(
+                    "online" to online,
+                    "lastSeenAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "lastSeenAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Presence update is best-effort
+            Result.success(Unit)
+        }
+    }
+
+    suspend fun updatePrivacySettings(
+        userId: String,
+        showOnlineStatus: Boolean,
+        showLastSeen: Boolean,
+        readReceiptsEnabled: Boolean
+    ): Result<Unit> {
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            db.collection("users").document(uid).update(
+                mapOf(
+                    "showOnlineStatus" to showOnlineStatus,
+                    "showLastSeen" to showLastSeen,
+                    "readReceiptsEnabled" to readReceiptsEnabled,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            db.collection("public_profiles").document(uid).update(
+                mapOf(
+                    "showOnlineStatus" to showOnlineStatus,
+                    "showLastSeen" to showLastSeen,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "users/$userId")
+            Result.failure(e)
+        }
+    }
+
     suspend fun markMessagesDeliveredAndRead(
         chatId: String,
         messages: List<ChatMessage>,
-        currentUserId: String
+        currentUserId: String,
+        sendReadReceipt: Boolean = true
     ): Result<Unit> {
         return try {
             val uid = requireUserId()
@@ -357,7 +513,7 @@ class MessagingRepository(
                 it.senderId != uid &&
                     !it.deletedForEveryone &&
                     uid !in it.deletedFor &&
-                    (!it.readBy.contains(uid) || !it.deliveredTo.contains(uid))
+                    (!it.deliveredTo.contains(uid) || (sendReadReceipt && !it.readBy.contains(uid)))
             }
             if (unread.isEmpty()) return Result.success(Unit)
 
@@ -365,14 +521,14 @@ class MessagingRepository(
                 val msgRef = db.collection("chats").document(chatId)
                     .collection("messages").document(msg.id)
                 val newDelivered = (msg.deliveredTo + uid).distinct().take(50)
-                val newRead = (msg.readBy + uid).distinct().take(50)
-                msgRef.update(
-                    mapOf(
-                        "deliveredTo" to newDelivered,
-                        "readBy" to newRead,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                val updates = mutableMapOf<String, Any>(
+                    "deliveredTo" to newDelivered,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (sendReadReceipt) {
+                    updates["readBy"] = (msg.readBy + uid).distinct().take(50)
+                }
+                msgRef.update(updates).await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {

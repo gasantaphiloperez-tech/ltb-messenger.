@@ -53,6 +53,10 @@ data class PrivateUserProfile(
     val preferredLanguage: String = "fr",
     val themeMode: String = "system",
     val notificationsEnabled: Boolean = true,
+    val showOnlineStatus: Boolean = true,
+    val showLastSeen: Boolean = true,
+    val readReceiptsEnabled: Boolean = true,
+    @ServerTimestamp val lastSeenAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -71,6 +75,9 @@ data class PublicUserProfile(
     val schoolName: String = "",
     val discoverable: Boolean = true,
     val online: Boolean = true,
+    val showOnlineStatus: Boolean = true,
+    val showLastSeen: Boolean = true,
+    @ServerTimestamp val lastSeenAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -104,6 +111,12 @@ data class ChatMessage(
     val attachmentMime: String? = null,
     val attachmentData: String? = null,
     val durationMs: Long? = null,
+    val reactions: Map<String, String> = emptyMap(),
+    val replyToMessageId: String? = null,
+    val replyToSenderName: String? = null,
+    val replyToText: String? = null,
+    val forwarded: Boolean = false,
+    val edited: Boolean = false,
     val memberUids: List<String> = emptyList(),
     val deliveredTo: List<String> = emptyList(),
     val readBy: List<String> = emptyList(),
@@ -139,6 +152,42 @@ data class AiMessage(
     val attachmentType: String = "none",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AiMemoryItem(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val title: String = "",
+    val content: String = "",
+    val category: String = "fact",
+    val persistence: String = "persistent",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AiTaskItem(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val title: String = "",
+    val prompt: String = "",
+    val taskType: String = "analysis",
+    val status: String = "pending",
+    val progress: Int = 0,
+    val resultSummary: String = "",
+    val outputFileName: String? = null,
+    val requiresConfirmation: Boolean = false,
+    val confirmed: Boolean = true,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+data class AiToolCall(
+    val name: String,
+    val args: Map<String, String> = emptyMap()
 )
 
 enum class AiSearchRoleFilter { ALL, USER, MODEL }
